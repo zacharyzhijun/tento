@@ -1,0 +1,190 @@
+-DATASET CSV EMPTY
+
+--
+
+-CASE TwoCycle
+
+-STATEMENT CREATE NODE TABLE N (id SERIAL, PRIMARY KEY(id));
+---- ok
+-STATEMENT CREATE REL TABLE R (FROM N TO N);
+---- ok
+-STATEMENT CREATE (a)-[e]->(b), (b)-[]->(a);
+---- ok
+-STATEMENT MATCH (a)-[e*1..1]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e*1..2]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+2
+-STATEMENT MATCH (a)-[e*1..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+3
+-STATEMENT MATCH (a)-[e*2..2]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e*2..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+2
+-STATEMENT MATCH (a)-[e*3..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* TRAIL 1..1]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* TRAIL 1..2]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+2
+-STATEMENT MATCH (a)-[e* TRAIL 1..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+2
+-STATEMENT MATCH (a)-[e* TRAIL 2..2]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* TRAIL 2..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* TRAIL 3..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+0
+-STATEMENT MATCH (a)-[e* ACYCLIC 1..1]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* ACYCLIC 1..2]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+2
+-STATEMENT MATCH (a)-[e* ACYCLIC 1..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+3
+-STATEMENT MATCH (a)-[e* ACYCLIC 2..2]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* ACYCLIC 2..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+2
+-STATEMENT MATCH (a)-[e* ACYCLIC 3..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* ACYCLIC 3..4]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+
+-CASE ThreeCycle
+-STATEMENT CREATE NODE TABLE N (id SERIAL, PRIMARY KEY(id));
+---- ok
+-STATEMENT CREATE REL TABLE R (FROM N TO N);
+---- ok
+-STATEMENT CREATE (a)-[]->(b), (b)-[]->(c), (c)-[]->(a);
+---- ok
+-STATEMENT MATCH (a)-[e*1..1]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e*1..2]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+2
+-STATEMENT MATCH (a)-[e*1..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+3
+-STATEMENT MATCH (a)-[e*2..2]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e*2..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+2
+-STATEMENT MATCH (a)-[e*3..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* TRAIL 1..1]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* TRAIL 1..2]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+2
+-STATEMENT MATCH (a)-[e* TRAIL 1..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+3
+-STATEMENT MATCH (a)-[e* TRAIL 2..2]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* TRAIL 2..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+2
+-STATEMENT MATCH (a)-[e* TRAIL 3..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* TRAIL 1..30]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+3
+-STATEMENT MATCH (a)-[e* ACYCLIC 1..1]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* ACYCLIC 1..2]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+2
+-STATEMENT MATCH (a)-[e* ACYCLIC 1..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+3
+-STATEMENT MATCH (a)-[e* ACYCLIC 2..2]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+-STATEMENT MATCH (a)-[e* ACYCLIC 2..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+2
+-STATEMENT MATCH (a)-[e* ACYCLIC 3..3]->(b) WHERE a.ID = 0 RETURN COUNT(*);
+---- 1
+1
+
+-CASE AcyclicIntermediateNodes
+# ACYCLIC: the intermediate nodes of a path are pairwise distinct; the source and the destination
+# are not checked. Until November 2026 the check was off by one node: it compared the source and
+# left out the last intermediate node, and only compared nodes two or more steps apart.
+# Graph: x -> b, b -> c, c -> b, b -> d, d -> y.
+-STATEMENT CREATE NODE TABLE N (id STRING, PRIMARY KEY(id));
+---- ok
+-STATEMENT CREATE REL TABLE R (FROM N TO N);
+---- ok
+-STATEMENT CREATE (:N {id: 'x'}), (:N {id: 'b'}), (:N {id: 'c'}), (:N {id: 'd'}), (:N {id: 'y'});
+---- ok
+-STATEMENT MATCH (u:N {id: 'x'}), (v:N {id: 'b'}) CREATE (u)-[:R]->(v);
+---- ok
+-STATEMENT MATCH (u:N {id: 'b'}), (v:N {id: 'c'}) CREATE (u)-[:R]->(v);
+---- ok
+-STATEMENT MATCH (u:N {id: 'c'}), (v:N {id: 'b'}) CREATE (u)-[:R]->(v);
+---- ok
+-STATEMENT MATCH (u:N {id: 'b'}), (v:N {id: 'd'}) CREATE (u)-[:R]->(v);
+---- ok
+-STATEMENT MATCH (u:N {id: 'd'}), (v:N {id: 'y'}) CREATE (u)-[:R]->(v);
+---- ok
+# x>b>c>b>c and x>b>c>b>d pass b twice as an intermediate node, so they are not returned (the
+# old check returned them); x>b>c>b ends at b, which is allowed.
+-STATEMENT MATCH p = (s:N {id: 'x'})-[e:R* ACYCLIC 1..5]->(t:N) RETURN properties(nodes(p), 'id');
+---- 5
+[x,b]
+[x,b,c]
+[x,b,d]
+[x,b,c,b]
+[x,b,d,y]
+# From c: c>b>c>b>d has the intermediate nodes b, c, b. c>b>c>b ends where it has been, and
+# c>b>c returns to its source: both allowed.
+-STATEMENT MATCH p = (s:N {id: 'c'})-[e:R* ACYCLIC 1..5]->(t:N) RETURN properties(nodes(p), 'id');
+---- 5
+[c,b]
+[c,b,c]
+[c,b,d]
+[c,b,c,b]
+[c,b,d,y]
+# The source may be an intermediate node again (the old check compared it): b>c>b>d>y.
+-STATEMENT MATCH p = (s:N {id: 'b'})-[e:R* ACYCLIC 4..4]->(t:N) RETURN properties(nodes(p), 'id');
+---- 1
+[b,c,b,d,y]
+# Searched from the other end, the same paths.
+-STATEMENT MATCH p = (t:N)<-[e:R* ACYCLIC 1..5]-(s:N {id: 'x'}) RETURN COUNT(*);
+---- 1
+5
+-STATEMENT MATCH p = (s:N)-[e:R* ACYCLIC 1..5]->(t:N {id: 'y'}) RETURN properties(nodes(p), 'id');
+---- 5
+[d,y]
+[b,d,y]
+[x,b,d,y]
+[c,b,d,y]
+[b,c,b,d,y]
+

@@ -1,0 +1,315 @@
+-DATASET CSV empty
+
+--
+
+# Placement of predicates that call an expensive function (llm) under semantic_placement.
+# All statements use the offline 'mock' model: BOOLEAN = the input mentions a negative word
+# (bad, awful, boring, worst, ...). llm_usage() is read (and reset) after every llm query, so
+# input_rows shows how many rows reached the predicate.
+# The semi-mask is disabled so that PUSHDOWN really filters on the full Review scan.
+-CASE SemanticPlacement
+# Exact model usage below assumes the fixed default selectivity (no sampling at plan time) and no
+# answers kept from earlier statements.
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Movie(id INT64 PRIMARY KEY, title STRING);
+---- ok
+-STATEMENT CREATE NODE TABLE Review(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT CREATE REL TABLE REVIEWS(FROM Review TO Movie, MANY_ONE);
+---- ok
+-STATEMENT CREATE (:Movie {id: 1, title: 'Titanic'}), (:Movie {id: 2, title: 'Heat'});
+---- ok
+-STATEMENT CREATE (:Review {id: 1, text: 'Great acting and music'}),
+                  (:Review {id: 2, text: 'Awful pacing, boring plot'}),
+                  (:Review {id: 3, text: 'A bad ending'}),
+                  (:Review {id: 4, text: 'The worst heist movie'}),
+                  (:Review {id: 5, text: 'Tense and stylish'}),
+                  (:Review {id: 6});
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE r.id IN [1, 2] AND m.id = 1 CREATE (r)-[:REVIEWS]->(m);
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE r.id IN [3, 4, 5, 6] AND m.id = 2 CREATE (r)-[:REVIEWS]->(m);
+---- ok
+-STATEMENT CALL current_setting('semantic_placement') RETURN *;
+---- 1
+COST
+-STATEMENT CALL semantic_placement='sideways';
+---- error
+Runtime exception: Cannot parse sideways as a semantic placement. Supported inputs are [PUSHDOWN, PULLUP, COST]
+-STATEMENT CALL enable_semi_mask=false;
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+
+# PUSHDOWN: the predicate sits on the Review scan and sees all 5 reviews that have a text.
+-STATEMENT CALL semantic_placement='pushdown';
+---- ok
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie)
+           WHERE m.title = 'Titanic' AND llm('mock', 'is {{r.text}} {negative BOOLEAN}')
+           RETURN r.id;
+---- 1
+2
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+5
+
+# PULLUP: the predicate runs after the join and sees only the 2 reviews of Titanic.
+-STATEMENT CALL semantic_placement='pullup';
+---- ok
+-STATEMENT CALL current_setting('semantic_placement') RETURN *;
+---- 1
+PULLUP
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie)
+           WHERE m.title = 'Titanic' AND llm('mock', 'is {{r.text}} {negative BOOLEAN}')
+           RETURN r.id;
+---- 1
+2
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+2
+
+# The call may sit below NOT: still recognized as expensive and pulled up.
+# Heat has reviews 3, 4, 5 with a text and review 6 without one.
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie)
+           WHERE m.title = 'Heat' AND NOT llm('mock', 'is {{r.text}} {negative BOOLEAN}')
+           RETURN r.id;
+---- 1
+5
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+3
+-STATEMENT CALL semantic_placement='pushdown';
+---- ok
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie)
+           WHERE m.title = 'Heat' AND NOT llm('mock', 'is {{r.text}} {negative BOOLEAN}')
+           RETURN r.id;
+---- 1
+5
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+5
+
+# OPTIONAL MATCH: the predicate must stay inside the optional part; both placements give
+# the same rows, including the movie without a negative review kept with a NULL.
+-STATEMENT MATCH (m:Movie)
+           OPTIONAL MATCH (r:Review)-[:REVIEWS]->(m)
+           WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}')
+           RETURN m.title, r.id ORDER BY m.title, r.id;
+---- 3
+Heat|3
+Heat|4
+Titanic|2
+-STATEMENT CALL semantic_placement='pullup';
+---- ok
+-STATEMENT MATCH (m:Movie)
+           OPTIONAL MATCH (r:Review)-[:REVIEWS]->(m)
+           WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}')
+           RETURN m.title, r.id ORDER BY m.title, r.id;
+---- 3
+Heat|3
+Heat|4
+Titanic|2
+-STATEMENT CREATE (:Movie {id: 3, title: 'Unreviewed'});
+---- ok
+-STATEMENT MATCH (m:Movie)
+           OPTIONAL MATCH (r:Review)-[:REVIEWS]->(m)
+           WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}')
+           RETURN m.title, r.id ORDER BY m.title, r.id;
+---- 4
+Heat|3
+Heat|4
+Titanic|2
+Unreviewed|
+
+# A cheap predicate on the same node stays on the scan; only the llm predicate moves.
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie)
+           WHERE r.id > 2 AND llm('mock', 'is {{r.text}} {negative BOOLEAN}')
+           RETURN r.id ORDER BY r.id;
+---- 2
+3
+4
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+3
+
+# semantic_batching: an expensive expression whose input does not come straight from a node scan
+# (e.g. after a join, where each vector may hold a single row) gets its input materialized and
+# scanned back in vectors, so model requests are batched.
+-CASE SemanticBatching
+# Exact model usage below assumes the fixed default selectivity (no sampling at plan time) and no
+# answers kept from earlier statements.
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Movie(id INT64 PRIMARY KEY, title STRING);
+---- ok
+-STATEMENT CREATE NODE TABLE Review(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT CREATE REL TABLE REVIEWS(FROM Review TO Movie, MANY_ONE);
+---- ok
+-STATEMENT CREATE (:Movie {id: 1, title: 'Titanic'}), (:Movie {id: 2, title: 'Heat'});
+---- ok
+-STATEMENT CREATE (:Review {id: 1, text: 'Great acting and music'}),
+                  (:Review {id: 2, text: 'Awful pacing, boring plot'}),
+                  (:Review {id: 3, text: 'A bad ending'}),
+                  (:Review {id: 4, text: 'The worst heist movie'}),
+                  (:Review {id: 5, text: 'Tense and stylish'}),
+                  (:Review {id: 6});
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE r.id IN [1, 2] AND m.id = 1 CREATE (r)-[:REVIEWS]->(m);
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE r.id IN [3, 4, 5, 6] AND m.id = 2 CREATE (r)-[:REVIEWS]->(m);
+---- ok
+-STATEMENT CALL current_setting('semantic_batching') RETURN *;
+---- 1
+True
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+
+# A predicate over two variables can only run after the join, even with PUSHDOWN. Each joined
+# row arrives alone, so without batching every row is one call.
+-STATEMENT CALL semantic_placement='pushdown';
+---- ok
+-STATEMENT CALL semantic_batching=false;
+---- ok
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie)
+           WHERE llm('mock', 'is {{r.text}} about {{m.title}} {negative BOOLEAN}')
+           RETURN r.id ORDER BY r.id;
+---- 3
+2
+3
+4
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+5|5
+-STATEMENT CALL semantic_batching=true;
+---- ok
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie)
+           WHERE llm('mock', 'is {{r.text}} about {{m.title}} {negative BOOLEAN}')
+           RETURN r.id ORDER BY r.id;
+---- 3
+2
+3
+4
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+1|5
+
+# Pulled-up predicate: the 3 Heat reviews with a text reach it after the join, in one request.
+-STATEMENT CALL semantic_placement='pullup';
+---- ok
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie)
+           WHERE m.title = 'Heat' AND llm('mock', 'is {{r.text}} {negative BOOLEAN}')
+           RETURN r.id ORDER BY r.id;
+---- 2
+3
+4
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+1|3
+
+# llm() in RETURN after a join, in one request.
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie) WHERE m.title = 'Heat'
+           RETURN r.id, llm('mock', 'is {{r.text}} {negative BOOLEAN}') ORDER BY r.id;
+---- 4
+3|True
+4|True
+5|False
+6|
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+1|3
+
+# Inside EXISTS: same answers with both placements.
+-STATEMENT MATCH (m:Movie)
+           WHERE EXISTS { MATCH (r:Review)-[:REVIEWS]->(m) WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}') }
+           RETURN m.title ORDER BY m.title;
+---- 2
+Heat
+Titanic
+-STATEMENT CALL semantic_placement='pushdown';
+---- ok
+-STATEMENT MATCH (m:Movie)
+           WHERE EXISTS { MATCH (r:Review)-[:REVIEWS]->(m) WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}') }
+           RETURN m.title ORDER BY m.title;
+---- 2
+Heat
+Titanic
+
+# semantic_placement = COST (the default) picks, per predicate, the placement that sends fewer
+# distinct inputs to the model. Plan shapes are covered by test/planner/semantic_placement_test.cpp.
+-CASE SemanticPlacementCost
+# Exact model usage below assumes the fixed default selectivity (no sampling at plan time) and no
+# answers kept from earlier statements.
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Movie(id INT64 PRIMARY KEY, title STRING);
+---- ok
+-STATEMENT CREATE NODE TABLE Review(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT CREATE REL TABLE REVIEWS(FROM Review TO Movie, MANY_ONE);
+---- ok
+-STATEMENT CREATE (:Movie {id: 1, title: 'Titanic'}), (:Movie {id: 2, title: 'Heat'});
+---- ok
+-STATEMENT CREATE (:Review {id: 1, text: 'Great acting and music'}),
+                  (:Review {id: 2, text: 'Awful pacing, boring plot'}),
+                  (:Review {id: 3, text: 'A bad ending'}),
+                  (:Review {id: 4, text: 'The worst heist movie'}),
+                  (:Review {id: 5, text: 'Tense and stylish'}),
+                  (:Review {id: 6});
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE r.id IN [1, 2] AND m.id = 1 CREATE (r)-[:REVIEWS]->(m);
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE r.id IN [3, 4, 5, 6] AND m.id = 2 CREATE (r)-[:REVIEWS]->(m);
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+
+# Without a semi-mask the join removes the reviews of other movies: the predicate moves after it
+# and sees the 2 reviews of Titanic, as with PULLUP (PUSHDOWN: 5).
+-STATEMENT CALL enable_semi_mask=false;
+---- ok
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie)
+           WHERE m.title = 'Titanic' AND llm('mock', 'is {{r.text}} {negative BOOLEAN}')
+           RETURN r.id;
+---- 1
+2
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+2
+-STATEMENT CALL enable_semi_mask=true;
+---- ok
+
+# A cheap predicate on the same scan runs first, even against an equality on llm() that is
+# estimated to be more selective: only reviews 4 and 5 start with 'T'.
+-STATEMENT MATCH (r:Review)
+           WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}') = true AND r.text STARTS WITH 'T'
+           RETURN r.id;
+---- 1
+4
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+2
+
+# After an aggregate, the conjunction is split so that n > 2 removes Titanic before llm() runs.
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie)
+           WITH m, count(*) AS n
+           WHERE n > 2 AND llm('mock', 'is {{m.title}} {boring BOOLEAN}') = false
+           RETURN m.title, n;
+---- 1
+Heat|4
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+1

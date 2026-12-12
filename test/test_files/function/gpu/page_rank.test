@@ -1,0 +1,90 @@
+-DATASET CSV EMPTY
+
+--
+
+-CASE GpuInfo
+# One row per CUDA device, or one row without a device when there is none or no CUDA support.
+-STATEMENT CALL gpu_info() RETURN count(*) >= 1, min(built_with_cuda IS NOT NULL)
+---- 1
+True|True
+
+-CASE GpuPageRank
+# backend := 'auto' runs on the GPU in a CUDA build with a device and on the CPU otherwise, so
+# the same expected values check both. Values agree with an independent Python implementation of
+# the algo extension's PAGE_RANK semantics (no redistribution of dangling rank, at most
+# maxIterations - 1 iterations, L1 tolerance).
+-STATEMENT CREATE NODE TABLE P(id INT64 PRIMARY KEY, age INT64);
+---- ok
+-STATEMENT CREATE NODE TABLE C(name STRING PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE K(FROM P TO P);
+---- ok
+-STATEMENT CREATE REL TABLE L(FROM P TO C);
+---- ok
+-STATEMENT CREATE (:P {id: 0, age: 10}), (:P {id: 1, age: 20}), (:P {id: 2, age: 30}),
+                  (:P {id: 3, age: 40}), (:P {id: 4, age: 50}), (:C {name: 'x'}), (:C {name: 'y'});
+---- ok
+# A parallel edge (0 -> 1 twice), a cycle 0 -> 1 -> 2 -> 0, dangling nodes x and y.
+-STATEMENT MATCH (a:P {id: 0}), (b:P {id: 1}) CREATE (a)-[:K]->(b), (a)-[:K]->(b);
+---- ok
+-STATEMENT MATCH (a:P {id: 1}), (b:P {id: 2}) CREATE (a)-[:K]->(b);
+---- ok
+-STATEMENT MATCH (a:P {id: 2}), (b:P {id: 0}) CREATE (a)-[:K]->(b);
+---- ok
+-STATEMENT MATCH (a:P {id: 3}), (b:P {id: 2}) CREATE (a)-[:K]->(b);
+---- ok
+-STATEMENT MATCH (a:P {id: 3}), (b:C {name: 'x'}) CREATE (a)-[:L]->(b);
+---- ok
+-STATEMENT MATCH (a:P {id: 4}), (b:C {name: 'y'}) CREATE (a)-[:L]->(b);
+---- ok
+-STATEMENT MATCH (a:P {id: 2}), (b:C {name: 'x'}) CREATE (a)-[:L]->(b);
+---- ok
+-STATEMENT CALL project_graph('G', ['P', 'C'], ['K', 'L']);
+---- ok
+-STATEMENT CALL gpu_page_rank('G')
+           RETURN coalesce(cast(node.id AS STRING), node.name) AS id, round(rank, 6) ORDER BY id;
+---- 7
+0|0.060842
+1|0.073188
+2|0.092788
+3|0.021429
+4|0.021429
+x|0.069949
+y|0.039643
+-STATEMENT CALL gpu_page_rank('G', backend := 'cpu', maxIterations := 50, dampingFactor := 0.9,
+               normalizeInitial := false)
+           RETURN coalesce(cast(node.id AS STRING), node.name) AS id, round(rank, 6) ORDER BY id;
+---- 7
+0|0.323761
+1|0.391385
+2|0.497246
+3|0.100000
+4|0.100000
+x|0.368761
+y|0.190000
+# The default backend (the GPU when there is one) agrees with the CPU reference on every node.
+-STATEMENT CALL gpu_page_rank('G') WITH node AS n1, rank AS r1
+           CALL gpu_page_rank('G', backend := 'cpu') WITH n1, r1, node AS n2, rank AS r2
+           WHERE id(n1) = id(n2)
+           RETURN count(*), max(abs(r1 - r2)) < 1e-12;
+---- 1
+7|True
+# Node predicates of the projected graph remove nodes and their edges; the initial rank is
+# 1 / (number of nodes in the projected graph).
+-STATEMENT CALL project_graph('H', {'P': 'n.age < 45'}, ['K']);
+---- ok
+-STATEMENT CALL gpu_page_rank('H') RETURN node.id, round(rank, 6) ORDER BY node.id;
+---- 4
+0|0.316447
+1|0.306480
+2|0.339573
+3|0.037500
+-STATEMENT CALL gpu_page_rank('G', backend := 'tpu') RETURN *;
+---- error
+Binder exception: backend must be 'auto', 'gpu' or 'cpu', got 'tpu'.
+-STATEMENT CALL gpu_page_rank('G', dampingFactor := 1.5) RETURN *;
+---- error
+Binder exception: Damping factor must be in the [0, 1).
+-STATEMENT CALL gpu_page_rank('G', foo := 1) RETURN *;
+---- error
+Binder exception: Unknown optional parameter: foo

@@ -1,0 +1,500 @@
+-DATASET CSV empty
+
+--
+
+# semantic_limit: under a LIMIT, a predicate that calls an expensive function (llm) stops once
+# enough rows have passed it, and llm() projections are computed only for the rows the LIMIT keeps.
+# All statements use the offline 'mock' model: BOOLEAN = the input mentions a negative word
+# (bad, awful, boring, worst, ...). llm_batch_size=1 makes the first slice of the filter as small
+# as possible (twice the missing rows), and llm_usage() shows how many rows reached the model.
+# The slices are drawn from the vector in a fixed shuffled order (see SemanticLimitRowOrder
+# below): for the six reviews it is 2, 6, 1, 3, 5, 4. Review 6 has no text and is not sent.
+-CASE SemanticLimit
+# Exact model usage below assumes the fixed default selectivity (no sampling at plan time) and no
+# answers kept from earlier statements.
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Movie(id INT64 PRIMARY KEY, title STRING);
+---- ok
+-STATEMENT CREATE NODE TABLE Review(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT CREATE REL TABLE REVIEWS(FROM Review TO Movie, MANY_ONE);
+---- ok
+-STATEMENT CREATE (:Movie {id: 1, title: 'Titanic'}), (:Movie {id: 2, title: 'Heat'});
+---- ok
+-STATEMENT CREATE (:Review {id: 1, text: 'Great acting and music'}),
+                  (:Review {id: 2, text: 'Awful pacing, boring plot'}),
+                  (:Review {id: 3, text: 'A bad ending'}),
+                  (:Review {id: 4, text: 'The worst heist movie'}),
+                  (:Review {id: 5, text: 'Tense and stylish'}),
+                  (:Review {id: 6});
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE r.id IN [1, 2] AND m.id = 1 CREATE (r)-[:REVIEWS]->(m);
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE r.id IN [3, 4, 5, 6] AND m.id = 2 CREATE (r)-[:REVIEWS]->(m);
+---- ok
+-STATEMENT CALL current_setting('semantic_limit') RETURN *;
+---- 1
+True
+-STATEMENT CALL llm_batch_size=1;
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+
+# LIMIT 1: the first slice is reviews 2 and 6, review 2 passes, the filter stops.
+-STATEMENT MATCH (r:Review) WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}') RETURN r.id LIMIT 1;
+---- 1
+2
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+1
+
+# LIMIT 2 and SKIP 1 LIMIT 1 both need 2 rows: one slice of 4 reviews (2, 6, 1 and 3).
+-STATEMENT MATCH (r:Review) WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}') RETURN r.id LIMIT 2;
+---- 2
+2
+3
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+3
+-STATEMENT MATCH (r:Review) WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}') RETURN r.id SKIP 1 LIMIT 1;
+---- 1
+3
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+3
+
+# A projection that is not a sort key is computed after ORDER BY ... LIMIT, for 2 rows.
+-STATEMENT MATCH (r:Review) RETURN r.id, llm('mock', 'is {{r.text}} {negative BOOLEAN}') AS neg ORDER BY r.id LIMIT 2;
+---- 2
+1|False
+2|True
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+2
+
+# The same for llm_agg: only the group the LIMIT keeps is summarized.
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie)
+           RETURN m.title, llm_agg(r.text, 'mock', 'summarize the {summary STRING}') AS s
+           ORDER BY m.title LIMIT 1;
+---- 1
+Heat|3 values
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+1
+
+# Sort keys and DISTINCT need llm() for every row (review 6 has no text: NULL sorts first).
+-STATEMENT MATCH (r:Review) RETURN r.id ORDER BY llm('mock', 'is {{r.text}} {negative BOOLEAN}') DESC, r.id LIMIT 1;
+---- 1
+6
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+5
+-STATEMENT MATCH (r:Review) RETURN DISTINCT llm('mock', 'is {{r.text}} {negative BOOLEAN}') AS neg ORDER BY neg LIMIT 1;
+---- 1
+False
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+5
+
+# semantic_limit=false: the M2c behaviour, same answers.
+-STATEMENT CALL semantic_limit=false;
+---- ok
+-STATEMENT MATCH (r:Review) WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}') RETURN r.id LIMIT 1;
+---- 1
+2
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+5
+-STATEMENT MATCH (r:Review) RETURN r.id, llm('mock', 'is {{r.text}} {negative BOOLEAN}') AS neg ORDER BY r.id LIMIT 2;
+---- 2
+1|False
+2|True
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+5
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie)
+           RETURN m.title, llm_agg(r.text, 'mock', 'summarize the {summary STRING}') AS s
+           ORDER BY m.title LIMIT 1;
+---- 1
+Heat|3 values
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+2
+
+-CASE SemanticLimitRowOrder
+# Rows that pass often arrive together, e.g. the posts of one author after a join. The slices of
+# the filter are drawn from a vector in a shuffled (fixed) order, so the first slices see the
+# vector's pass rate wherever the passing rows are. Below an ORDER BY the slices follow the order
+# of the rows instead, and the LIMIT keeps the first rows that pass.
+# 256 reviews; only the 40 with ids 201 to 240 are negative.
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Review(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT UNWIND range(1, 256) AS i CREATE (:Review {id: i, text: CASE WHEN i > 200 AND i <= 240 THEN 'bad film ' ELSE 'fine film ' END + CAST(i AS STRING)});
+---- ok
+-STATEMENT MATCH (r:Review) WHERE r.text STARTS WITH 'bad' RETURN count(*), min(r.id), max(r.id);
+---- 1
+40|201|240
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+# In the order of the rows the slices would be 16, 32, 64 and 128 rows: 240 rows judged, because
+# the negative reviews come last. Of the shuffled order, the first 16 rows have no negative
+# review and the next 32 have eight: 48 rows judged.
+-STATEMENT MATCH (r:Review) WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}') RETURN r.id LIMIT 5;
+---- 5
+202
+212
+216
+219
+222
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+48
+# Below an ORDER BY: the first three negative reviews in that order, judged in that order (16 rows
+# without one, then 32).
+-STATEMENT MATCH (r:Review) WITH r ORDER BY r.id DESC LIMIT 256 WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}') RETURN r.id LIMIT 3;
+---- 3
+240
+239
+238
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+48
+
+
+-CASE SemanticLimitWindow
+# After a join a vector holds few tuples, so the planner flattens the input of a filter that
+# stops early and puts an accumulate below it, which reads it back in vectors. That accumulate
+# materialized the whole join before the filter saw its first vector. With semantic_buffer (on by
+# default) it is a SEMANTIC_WINDOW instead, which stays in the pipeline and passes the flattened
+# tuples on a vector of semantic_buffer_size tuples at a time: the filter draws its slices from
+# these vectors as before, and when the LIMIT has its tuples the joins below stop as well.
+# 60 users, each follows two: 120 pairs, 80 of them with a user whose bio sounds negative.
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CALL threads=1;
+---- ok
+-STATEMENT CREATE NODE TABLE U(id INT64 PRIMARY KEY, bio STRING);
+---- ok
+-STATEMENT CREATE REL TABLE F(FROM U TO U);
+---- ok
+-STATEMENT UNWIND range(1, 60) AS i CREATE (:U {id: i, bio: CASE WHEN i % 3 = 0 THEN 'bad ' ELSE 'fine ' END + CAST(i AS STRING)});
+---- ok
+-STATEMENT MATCH (a:U), (b:U) WHERE b.id = a.id % 60 + 1 OR b.id = (a.id + 7) % 60 + 1 CREATE (a)-[:F]->(b);
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+# One window holds all 120 pairs. The first slice is 16 pairs of its shuffled order, in one
+# request; ten of them pass.
+-STATEMENT MATCH (a:U)-[:F]->(b:U) WHERE llm('mock', 'do {{a.bio}} and {{b.bio}} sound negative {x BOOLEAN}') RETURN a.id, b.id LIMIT 5;
+---- 5
+7|15
+9|10
+13|21
+15|23
+21|29
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+1|16
+# The accumulate gave the filter the same vector: the same slice and the same pairs.
+-STATEMENT CALL semantic_buffer=false;
+---- ok
+-STATEMENT MATCH (a:U)-[:F]->(b:U) WHERE llm('mock', 'do {{a.bio}} and {{b.bio}} sound negative {x BOOLEAN}') RETURN a.id, b.id LIMIT 5;
+---- 5
+7|15
+9|10
+13|21
+15|23
+21|29
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+1|16
+-STATEMENT CALL semantic_buffer=true;
+---- ok
+# A window of 16 tuples: the filter gets the first 16 pairs of the join, finds its five pairs
+# among them and stops. The pairs come from the first users, not from a sample of all 120: the
+# rest of the join was never produced.
+-STATEMENT CALL semantic_buffer_size=16;
+---- ok
+-STATEMENT MATCH (a:U)-[:F]->(b:U) WHERE llm('mock', 'do {{a.bio}} and {{b.bio}} sound negative {x BOOLEAN}') RETURN a.id, b.id LIMIT 5;
+---- 5
+1|9
+2|3
+3|4
+3|11
+4|12
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+1|16
+# A LIMIT that is not reached: every window goes through the filter, seven of 16 pairs and the
+# last 8, and all six pairs with an answer of 12 come out (the mock model answers with the length
+# of its input: two users with one-digit ids, one of them 'bad').
+-STATEMENT MATCH (a:U)-[:F]->(b:U) WHERE llm('mock', 'how long are {{a.bio}} and {{b.bio}} {n INT64}') = 12 RETURN a.id, b.id LIMIT 20;
+---- 6
+1|9
+2|3
+3|4
+5|6
+6|7
+8|9
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+8|120
+# Below an ORDER BY the window keeps the order of the tuples, and the slices follow it.
+-STATEMENT MATCH (a:U) WITH a ORDER BY a.id DESC LIMIT 60 MATCH (a)-[:F]->(b:U) WHERE llm('mock', 'do {{a.bio}} and {{b.bio}} sound negative {x BOOLEAN}') RETURN a.id, b.id LIMIT 4;
+---- 4
+58|6
+59|60
+60|1
+60|8
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+1|16
+# The projection of ORDER BY llm_score(...) LIMIT k reads from a window as well. With windows of
+# 16 pairs, three pairs of the first window have the top score: one request. With one window of
+# all pairs the slices are drawn from the 120 (16, then 26 pairs).
+-STATEMENT MATCH (a:U)-[:F]->(b:U) RETURN a.id, b.id, llm_score('mock', 'How long are {{a.bio}} and {{b.bio}}?', 1, 14) AS s ORDER BY s DESC LIMIT 3;
+---- 3
+2|10|14
+5|13|14
+8|16|14
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+1|16
+-STATEMENT CALL semantic_buffer_size=2048;
+---- ok
+-STATEMENT MATCH (a:U)-[:F]->(b:U) RETURN a.id, b.id, llm_score('mock', 'How long are {{a.bio}} and {{b.bio}}?', 1, 14) AS s ORDER BY s DESC LIMIT 3;
+---- 3
+2|10|14
+11|12|14
+12|13|14
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+3|42
+
+-CASE SemanticScoreLimit
+# llm_score(model, prompt[, low, high]) rates a row with an integer on a scale (1 to 10 by default).
+# When it is the single sort key of an ORDER BY ... LIMIT k, the projection that computes it scores
+# slices of its input and stops asking the model once k rows sort first: no other row can sort
+# before them. Under DESC those are the rows with a NULL score (NULL is the largest value) and
+# then the rows with the top score; under ASC the rows with the bottom score.
+# The offline 'mock' model answers an INT64 output with the length of the input, which llm_score
+# clamps to its scale. 258 reviews: 1 to 8 score 1, 201 to 240 score 10, 257 and 258 have no text
+# (NULL score), the others score 5. The slices are drawn from a fixed shuffled order. The first
+# holds the rows needed if every score of the scale were as frequent (10 rows for each row
+# still needed, on the default scale), and at least 16; a later one is at most twice the previous.
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Review(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT UNWIND range(1, 256) AS i CREATE (:Review {id: i, text: CASE WHEN i > 200 AND i <= 240 THEN 'xxxxxxxxxxxx' WHEN i <= 8 THEN 'x' ELSE 'xxxxx' END});
+---- ok
+-STATEMENT CREATE (:Review {id: 257}), (:Review {id: 258});
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+
+# The score: the answer clamped to the scale; NULL for a NULL input, without the model.
+-STATEMENT MATCH (r:Review) WHERE r.id IN [1, 100, 201, 257] RETURN r.id, llm_score('mock', 'How long is {{r.text}}?') ORDER BY r.id;
+---- 4
+1|1
+100|5
+201|10
+257|
+-STATEMENT MATCH (r:Review) WHERE r.id IN [1, 100, 201, 257] RETURN r.id, llm_score('mock', 'How long is {{r.text}}?', 1, 3) ORDER BY r.id;
+---- 4
+1|1
+100|3
+201|3
+257|
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+6
+
+# DESC LIMIT 3: a first slice of 30 rows, then one of 23.
+-STATEMENT MATCH (r:Review) WHERE r.text IS NOT NULL RETURN r.id, llm_score('mock', 'How long is {{r.text}}?') AS s ORDER BY s DESC LIMIT 3;
+---- 3
+202|10
+212|10
+216|10
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+53
+# SKIP 1 LIMIT 2 needs three rows as well.
+-STATEMENT MATCH (r:Review) WHERE r.text IS NOT NULL RETURN r.id, llm_score('mock', 'How long is {{r.text}}?') AS s ORDER BY s DESC SKIP 1 LIMIT 2;
+---- 2
+212|10
+216|10
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+53
+# The score need not be returned, and may come from an earlier WITH.
+-STATEMENT MATCH (r:Review) WHERE r.text IS NOT NULL RETURN r.id ORDER BY llm_score('mock', 'How long is {{r.text}}?') DESC LIMIT 3;
+---- 3
+202
+212
+216
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+53
+-STATEMENT MATCH (r:Review) WHERE r.text IS NOT NULL WITH r, llm_score('mock', 'How long is {{r.text}}?') AS s RETURN r.id, s ORDER BY s DESC LIMIT 3;
+---- 3
+202|10
+212|10
+216|10
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+53
+
+# ASC LIMIT 2: the rows that sort first score 1. Only 8 of 256 do, so many rows are scored before
+# two of them are found; a NULL score sorts last and is not counted.
+-STATEMENT MATCH (r:Review) RETURN r.id, llm_score('mock', 'How long is {{r.text}}?') AS s ORDER BY s LIMIT 2;
+---- 2
+1|1
+4|1
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+138
+
+# DESC with NULL scores: both reviews without text sort first, although neither is ever sent to
+# the model, and one review that scores 10 follows. LIMIT 2 needs no model call at all.
+-STATEMENT MATCH (r:Review) RETURN r.id, llm_score('mock', 'How long is {{r.text}}?') AS s ORDER BY s DESC LIMIT 3;
+---- 3
+257|
+258|
+216|10
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+32
+-STATEMENT MATCH (r:Review) RETURN r.id, llm_score('mock', 'How long is {{r.text}}?') AS s ORDER BY s DESC LIMIT 2;
+---- 2
+257|
+258|
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+0
+
+# Fewer rows have the top score than the LIMIT asks for: every row is scored, the result is the
+# same as without the early stop (40 rows that score 10, then rows that score 5).
+-STATEMENT MATCH (r:Review) WHERE r.text IS NOT NULL RETURN llm_score('mock', 'How long is {{r.text}}?') AS s ORDER BY s DESC LIMIT 42;
+---- 42
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+10
+5
+5
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+256
+
+# No early stop with a second sort key (the ties at the top score have an order), or when the sort
+# key is an expression over the score.
+-STATEMENT MATCH (r:Review) WHERE r.text IS NOT NULL RETURN r.id, llm_score('mock', 'How long is {{r.text}}?') AS s ORDER BY s DESC, r.id LIMIT 3;
+---- 3
+201|10
+202|10
+203|10
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+256
+-STATEMENT MATCH (r:Review) WHERE r.text IS NOT NULL RETURN r.id, llm_score('mock', 'How long is {{r.text}}?') + 1 AS s ORDER BY s DESC, r.id LIMIT 2;
+---- 2
+201|11
+202|11
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+256
+
+# In a WHERE the score is a semantic predicate like any other: the filter stops under a LIMIT.
+-STATEMENT MATCH (r:Review) WHERE llm_score('mock', 'How long is {{r.text}}?') >= 10 RETURN r.id LIMIT 3;
+---- 3
+205
+212
+215
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+32
+
+# semantic_limit=false: every row is scored, the scores returned are the same.
+-STATEMENT CALL semantic_limit=false;
+---- ok
+-STATEMENT MATCH (r:Review) WHERE r.text IS NOT NULL RETURN r.id, llm_score('mock', 'How long is {{r.text}}?') AS s ORDER BY s DESC LIMIT 3;
+---- 3
+201|10
+202|10
+203|10
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+256
+-STATEMENT MATCH (r:Review) RETURN r.id, llm_score('mock', 'How long is {{r.text}}?') AS s ORDER BY s DESC LIMIT 3;
+---- 3
+257|
+258|
+201|10
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+256
+-STATEMENT CALL semantic_limit=true;
+---- ok
+
+# Errors.
+-STATEMENT MATCH (r:Review) RETURN llm_score('mock', 'is {{r.text}} {negative BOOLEAN}');
+---- error
+Binder exception: llm_score: the prompt must not contain {name TYPE} outputs; the score is the output. Write what to rate and the {{...}} inputs.
+-STATEMENT MATCH (r:Review) RETURN llm_score('mock', 'How long is {{r.text}}?', 5, 5);
+---- error
+Binder exception: llm_score: the scale must have low < high, got 5 and 5.
+-STATEMENT MATCH (r:Review) RETURN llm_score('mock', 'How long is {{r.text}}?', 1, r.id);
+---- error
+Binder exception: llm_score: the high argument must be an integer literal.

@@ -1,0 +1,1 @@
+{"query": "W3", "system": "bigquery", "model": "g38", "model_id": "gemini-3.8-flash", "run": 3, "skipped": "BigQuery evaluates this query on a whole table (AI.IF before the join); run once to the two-hour cap, like the other large queries (user, 2026-11-12)", "usage": null}

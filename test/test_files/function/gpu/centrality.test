@@ -1,0 +1,105 @@
+-DATASET CSV EMPTY
+
+--
+
+-CASE GpuCentrality
+# Same graph as structure.test. Expected values come from networkx (betweenness_centrality,
+# normalized=False, on the simple graph) and an independent Python implementation of the
+# personalized PageRank semantics. backend := 'auto' runs on the GPU when there is one.
+-STATEMENT CREATE NODE TABLE P(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE NODE TABLE C(name STRING PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE K(FROM P TO P);
+---- ok
+-STATEMENT CREATE REL TABLE L(FROM P TO C);
+---- ok
+-STATEMENT UNWIND range(0, 6) AS i CREATE (:P {id: i});
+---- ok
+-STATEMENT CREATE (:C {name: 'x'}), (:C {name: 'y'});
+---- ok
+# Cycle 0 -> 1 -> 2 -> 0 with a parallel edge 0 -> 1, cycle 3 <-> 4 reached from 2, self-loop on 5,
+# triangles (0, 1, 2) and (1, 2, x), node 6 without edges.
+-STATEMENT UNWIND [[0, 1], [0, 1], [1, 2], [2, 0], [2, 3], [3, 4], [4, 3], [5, 5]] AS e
+           MATCH (a:P {id: e[1]}), (b:P {id: e[2]}) CREATE (a)-[:K]->(b);
+---- ok
+-STATEMENT UNWIND [{p: 1, c: 'x'}, {p: 2, c: 'x'}, {p: 5, c: 'y'}] AS e
+           MATCH (a:P {id: e.p}), (b:C {name: e.c}) CREATE (a)-[:L]->(b);
+---- ok
+-STATEMENT CALL project_graph('G', ['P', 'C'], ['K', 'L']);
+---- ok
+# Parallel edges and self-loops are ignored; edges are followed in their direction.
+-STATEMENT CALL gpu_betweenness('G') RETURN coalesce(cast(node.id AS STRING), node.name) AS n, round(centrality, 6) ORDER BY n;
+---- 9
+0|1.000000
+1|4.000000
+2|5.000000
+3|3.000000
+4|0.000000
+5|0.000000
+6|0.000000
+x|0.000000
+y|0.000000
+# Undirected: every edge both ways, scores halved.
+-STATEMENT CALL gpu_betweenness('G', undirected := true) RETURN coalesce(cast(node.id AS STRING), node.name) AS n, round(centrality, 6) ORDER BY n;
+---- 9
+0|0.000000
+1|0.500000
+2|6.500000
+3|4.000000
+4|0.000000
+5|0.000000
+6|0.000000
+x|0.000000
+y|0.000000
+# 3 sources spread evenly over the 9 nodes (dense indices 0, 3, 6), scaled by 9 / 3.
+-STATEMENT CALL gpu_betweenness('G', samples := 3) RETURN coalesce(cast(node.id AS STRING), node.name) AS n, round(centrality, 6) ORDER BY n;
+---- 9
+0|0.000000
+1|12.000000
+2|6.000000
+3|3.000000
+4|0.000000
+5|0.000000
+6|0.000000
+x|0.000000
+y|0.000000
+# Sources are offsets in sourceTable: P nodes 0 and 3.
+-STATEMENT CALL gpu_personalized_page_rank('G', [0, 3], sourceTable := 'P') RETURN coalesce(cast(node.id AS STRING), node.name) AS n, round(rank, 6) ORDER BY n;
+---- 9
+0|0.083552
+1|0.071020
+2|0.030183
+3|0.292109
+4|0.264904
+5|0.000000
+6|0.000000
+x|0.038735
+y|0.000000
+-STATEMENT CALL gpu_betweenness('G') WITH node AS n1, centrality AS v1
+           CALL gpu_betweenness('G', backend := 'cpu') WITH n1, v1, node AS n2, centrality AS v2
+           WHERE id(n1) = id(n2) RETURN count(*), max(abs(v1 - v2)) < 1e-12;
+---- 1
+9|True
+-STATEMENT CALL gpu_betweenness('G', undirected := true) WITH node AS n1, centrality AS v1
+           CALL gpu_betweenness('G', undirected := true, backend := 'cpu') WITH n1, v1, node AS n2, centrality AS v2
+           WHERE id(n1) = id(n2) RETURN count(*), max(abs(v1 - v2)) < 1e-12;
+---- 1
+9|True
+-STATEMENT CALL gpu_personalized_page_rank('G', [0, 3], sourceTable := 'P') WITH node AS n1, rank AS v1
+           CALL gpu_personalized_page_rank('G', [0, 3], sourceTable := 'P', backend := 'cpu') WITH n1, v1, node AS n2, rank AS v2
+           WHERE id(n1) = id(n2) RETURN count(*), max(abs(v1 - v2)) < 1e-12;
+---- 1
+9|True
+-STATEMENT CALL gpu_personalized_page_rank('G', [0]) RETURN *;
+---- error
+Runtime exception: GPU_PERSONALIZED_PAGE_RANK: the graph has several node tables; set sourceTable.
+-STATEMENT CALL gpu_personalized_page_rank('G', [9], sourceTable := 'P') RETURN *;
+---- error
+Runtime exception: GPU_PERSONALIZED_PAGE_RANK: source offset 9 is out of range.
+-STATEMENT CALL gpu_personalized_page_rank('G', 3) RETURN *;
+---- error
+Binder exception: GPU_PERSONALIZED_PAGE_RANK: the second argument must be a list of source node offsets.
+-STATEMENT CALL gpu_betweenness('G', samples := -1) RETURN *;
+---- error
+Binder exception: samples must be >= 0 (0 means every node is a source).

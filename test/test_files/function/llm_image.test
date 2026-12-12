@@ -1,0 +1,201 @@
+-DATASET CSV empty
+
+--
+
+# Image inputs, {{x, IMAGE}}, with the offline mock model. An image is serialized as the hash of
+# its bytes, {"image":"sha256:..."}: the key of the cache and of the answer store, and what
+# 'mock:echo' answers with. The test images are those of the llm extension's tests.
+-CASE LlmImageInputs
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Img(id INT64 PRIMARY KEY, file STRING);
+---- ok
+-STATEMENT CREATE (:Img {id: 1, file: '${LBUG_ROOT_DIRECTORY}/extension/llm/test/images/red_circle.png'}), (:Img {id: 2, file: 'file://${LBUG_ROOT_DIRECTORY}/extension/llm/test/images/red_circle.png'}), (:Img {id: 3, file: '${LBUG_ROOT_DIRECTORY}/extension/llm/test/images/blue_circle.png'}), (:Img {id: 4, file: '${LBUG_ROOT_DIRECTORY}/extension/llm/test/images/green_square.png'}), (:Img {id: 5});
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+# A path and a file:// URL of the same file are one image; a NULL input gives NULL.
+-STATEMENT MATCH (i:Img) RETURN i.id, llm('mock:echo', 'describe {{i.file, IMAGE}} {s STRING}') ORDER BY i.id;
+---- 5
+1|[{"image":"sha256:8b93f690ca8d189ea9f7eea166f15f6d"}]
+2|[{"image":"sha256:8b93f690ca8d189ea9f7eea166f15f6d"}]
+3|[{"image":"sha256:c973eb9035b9cc59df347fc3c4bda4c6"}]
+4|[{"image":"sha256:9de5ef390bd15579d3894673d576a598"}]
+5|
+# 4 rows with an image, 3 distinct images: 3 rows asked, in one request carrying 3 images.
+-STATEMENT CALL llm_usage() RETURN calls, input_rows, llm_rows, request_images;
+---- 1
+1|4|3|3
+# A base64 data URI of the same bytes is the same image again: answered from the cache.
+-STATEMENT WITH 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAIAAABMXPacAAABlElEQVR42u3dwVXEMBBEwQnC+Ue2uQwRsAew3ZKm+m0A+NeDC2up2qIrCQAAMAAADAAAAwDAAAAwAAAMAAADAMAAADAAv+5zXQDeqPy3D4BA9L0wakL6lRlqSPdlJWpg+qUYamz6RRhK/axBSZ9lKPWzBqV+1qCkzzKU+lmDUj9rUOpnDUr9rAGAcwGOqf+oQamfNSj1swYAjgM4uP4TBqV+1gDAQQBD6t9rAOAUgFH1bzQAAACA+kEDAPsDjK1/iwEAAAAAbAwwvP7/DQAAAAAAAAAAAAAAAABA/ZcN/Ab4EwQAAAAAAAAAAAAAAIDNABj4pzwAAABGA/huKIDxAN4PAAAAQBagvSUJYDpAe1MewHSAdlpKHKCdFwRgOkA7My4O0E5NjAO0c0MBTAdoZ0fHAdrp6XGAdn9AHKDdoBEH2IjhzSBuUUrWb/eIZeu3m/SC6fMA7S5Jt6nGn919wgDelVjtYd0pD+BJjPUfbQ+A7zZb//zbA+w+AAAAGAAABgCAAQBgAAAYAAAGAIABAGAAzt4PwZd0nATMDKQAAAAASUVORK5CYII=' AS uri RETURN llm('mock:echo', 'describe {{uri, IMAGE}} {s STRING}');
+---- 1
+[{"image":"sha256:8b93f690ca8d189ea9f7eea166f15f6d"}]
+# Every pair of the images 1, 3 and 4: an image several rows of a request share is sent once.
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (a:Img), (b:Img) WHERE a.id < b.id AND a.id <> 2 AND b.id <> 2 AND b.id < 5 AND llm('mock', 'do {{a.file, IMAGE}} and {{b.file, IMAGE}} show the same thing {same BOOLEAN}') RETURN count(*);
+---- 1
+0
+-STATEMENT CALL llm_usage() RETURN calls, llm_rows, request_images;
+---- 1
+1|3|3
+# At most 2 images per request: any two of the pairs have 3 images, so every pair goes alone.
+-STATEMENT CALL llm_batch_images=2;
+---- ok
+-STATEMENT MATCH (a:Img), (b:Img) WHERE a.id < b.id AND a.id <> 2 AND b.id <> 2 AND b.id < 5 AND llm('mock', 'are {{a.file, IMAGE}} and {{b.file, IMAGE}} alike {alike BOOLEAN}') RETURN count(*);
+---- 1
+0
+-STATEMENT CALL llm_usage() RETURN calls, llm_rows, request_images;
+---- 1
+3|3|6
+-STATEMENT CALL llm_batch_images=0;
+---- error
+Runtime exception: llm_batch_images must be at least 1.
+-STATEMENT CALL llm_batch_images=4;
+---- ok
+
+# Errors.
+-STATEMENT CREATE NODE TABLE Doc(id INT64 PRIMARY KEY, file STRING, n INT64);
+---- ok
+-STATEMENT CREATE (:Doc {id: 1, file: '${LBUG_ROOT_DIRECTORY}/extension/llm/test/images/make_images.py', n: 3}), (:Doc {id: 2, file: '/no/such/image.png', n: 4});
+---- ok
+-STATEMENT MATCH (d:Doc) WHERE d.id = 1 RETURN llm('mock', 'describe {{d.file, IMAGE}} {s STRING}');
+---- error(regex)
+Runtime exception: llm: '.*/make_images\.py' is not a PNG, JPEG, GIF, BMP, WebP or TIFF image\.
+-STATEMENT MATCH (d:Doc) WHERE d.id = 2 RETURN llm('mock', 'describe {{d.file, IMAGE}} {s STRING}');
+---- error
+Runtime exception: llm: could not open the image file '/no/such/image.png'.
+-STATEMENT MATCH (d:Doc) RETURN llm('mock', 'describe {{d.n, IMAGE}} {s STRING}');
+---- error
+Binder exception: llm: {{d.n,IMAGE}}: an image input must be a STRING (a file path, a file:// or http(s) URL, or a base64 data URI) or a BLOB, but d.n is INT64.
+-STATEMENT MATCH (d:Doc) RETURN llm('mock', 'describe {{d {.file}, IMAGE}} {s STRING}');
+---- error
+Binder exception: llm: {{d{.file},IMAGE}}: IMAGE applies to a single value, not to a list of properties.
+-STATEMENT WITH 'data:image/png,abc' AS uri RETURN llm('mock', 'describe {{uri, IMAGE}} {s STRING}');
+---- error
+Runtime exception: llm: only base64 data URIs (data:<type>;base64,<data>) can be image inputs.
+
+# llm_build_graph from images, with the mock model: its design has a per-image table Thing (key
+# prefixed with the image's key), a global table Kind and IS_A between them. The mock model lists
+# one object per word of what it sees, here the serialized image: image, sha256 and the hash.
+-CASE LlmBuildGraphFromImages
+-STATEMENT CREATE NODE TABLE Img(id INT64 PRIMARY KEY, file STRING);
+---- ok
+-STATEMENT CREATE (:Img {id: 0, file: '${LBUG_ROOT_DIRECTORY}/extension/llm/test/images/red_circle.png'}), (:Img {id: 1, file: '${LBUG_ROOT_DIRECTORY}/extension/llm/test/images/blue_circle.png'}), (:Img {id: 2, file: '${LBUG_ROOT_DIRECTORY}/extension/llm/test/images/yellow_triangle.png'}), (:Img {id: 9});
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT CALL llm_build_graph('mock', 'things in the pictures', images := 'Img.file');
+---- 4
+Thing|NODE|9
+Kind|NODE|5
+IS_A|REL|9
+IN_IMAGE|REL|18
+# One request for the three images; the later statements read the kept answers.
+-STATEMENT CALL llm_usage() RETURN calls, request_images;
+---- 1
+1|3
+# A global entity seen in every image is linked to every image.
+-STATEMENT MATCH (k:Kind {name: 'image'})-[:IN_IMAGE]->(i:Img) RETURN i.id;
+---- 3
+0
+1
+2
+-STATEMENT MATCH (t:Thing)-[:IN_IMAGE]->(i:Img) WHERE i.id = 0 RETURN t.name, t.color;
+---- 3
+0/8b93f690ca8d189ea9f7eea166f15f6d|8b93f690ca8d189ea9f7eea166f15f6d
+0/image|image
+0/sha256|sha256
+-STATEMENT MATCH (t:Thing)-[:IS_A]->(k:Kind) WHERE t.name STARTS WITH '1/' RETURN t.name, k.name;
+---- 3
+1/c973eb9035b9cc59df347fc3c4bda4c6|c973eb9035b9cc59df347fc3c4bda4c6
+1/image|image
+1/sha256|sha256
+# Again: nothing new is asked or added.
+-STATEMENT CALL llm_build_graph('mock', 'things in the pictures', images := 'Img.file');
+---- 4
+Thing|NODE|9
+Kind|NODE|5
+IS_A|REL|9
+IN_IMAGE|REL|18
+-STATEMENT CALL llm_usage() RETURN calls;
+---- 1
+0
+-STATEMENT CALL llm_graph_plan('mock', 'things in the pictures', images := 'Img.file') RETURN kind, name;
+---- 11
+reason|
+node_table|Thing
+node_table|Kind
+rel_table|IS_A
+rel_table|IN_IMAGE
+extract|Thing
+link|Thing
+extract|Kind
+link|Kind
+extract|IS_A
+summary|
+-STATEMENT CALL llm_graph_plan('mock', 'x', images := 'Nope.file') RETURN *;
+---- error
+Binder exception: llm_build_graph: Nope is not a node table.
+-STATEMENT CALL llm_graph_plan('mock', 'x', images := 'Img.id') RETURN *;
+---- error
+Binder exception: llm_build_graph: Img.id must be a STRING (a path, URL or data URI) or a BLOB.
+-STATEMENT CALL llm_graph_plan('mock', 'x', images := 'Img') RETURN *;
+---- error
+Binder exception: llm_build_graph: images must name a node table and its image property, as in images := 'Photo.file'.
+-STATEMENT CALL llm_graph_plan('mock', 'x', samples := 3) RETURN *;
+---- error
+Binder exception: llm_build_graph: samples needs images.
+-STATEMENT CALL llm_graph_plan('mock', 'x', images := 'Img.file', samples := 99) RETURN *;
+---- error
+Binder exception: llm_build_graph: samples must be between 1 and 16.
+-STATEMENT CALL llm_graph_plan('mock', 'x', foo := 1) RETURN *;
+---- error
+Binder exception: llm_build_graph: unknown option foo; the options are images and samples.
+
+# Struct outputs: a list of objects UNWINDs into rows.
+-CASE LlmStructOutputs
+-STATEMENT WITH 'red ball' AS t UNWIND llm('mock', 'list {objects STRUCT(name STRING, size INT64)[]} in {{t}}') AS o RETURN o.name, o.size;
+---- 2
+red|3
+ball|4
+-STATEMENT WITH 'red ball' AS t RETURN llm('mock', 'one {thing STRUCT(name STRING, ok BOOLEAN)} and {n INT64} from {{t}}').thing.name;
+---- 1
+red
+
+# Join decomposition of an image predicate: 'mock:decompose' splits a question that says "same"
+# into one extraction per side, which keeps the image as an image ({{a.file,IMAGE}}). The mock
+# words the two sides' instructions differently; since both sides read Img.file, both use the
+# first one and share one runtime, so each image is asked once (3 rows for 6 pairs, not 6);
+# every image gets the same mock value, so all pairs match.
+-CASE LlmImageJoinDecomposition
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Img(id INT64 PRIMARY KEY, file STRING);
+---- ok
+-STATEMENT CREATE (:Img {id: 1, file: '${LBUG_ROOT_DIRECTORY}/extension/llm/test/images/red_circle.png'}), (:Img {id: 3, file: '${LBUG_ROOT_DIRECTORY}/extension/llm/test/images/blue_circle.png'}), (:Img {id: 4, file: '${LBUG_ROOT_DIRECTORY}/extension/llm/test/images/green_square.png'});
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (a:Img), (b:Img) WHERE a.id <> b.id AND llm('mock:decompose', 'are {{a.file, IMAGE}} and {{b.file, IMAGE}} the same thing {same BOOLEAN}') RETURN count(*);
+---- 1
+6
+-STATEMENT CALL llm_usage() RETURN llm_rows, request_images;
+---- 1
+3|3
+-STATEMENT CALL semantic_join_decomposition=false;
+---- ok
+-STATEMENT MATCH (a:Img), (b:Img) WHERE a.id <> b.id AND llm('mock:decompose', 'are {{a.file, IMAGE}} and {{b.file, IMAGE}} the same thing {same BOOLEAN}') RETURN count(*);
+---- 1
+0
+-STATEMENT CALL llm_usage() RETURN llm_rows, request_images;
+---- 1
+6|3

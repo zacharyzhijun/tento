@@ -1,0 +1,2167 @@
+-DATASET CSV empty
+
+--
+
+# All statements use the offline 'mock' model, which answers deterministically:
+# BOOLEAN = the input mentions a negative word (bad, awful, boring, worst, ...),
+# STRING = first word of the input (for llm_agg: '<n> values'), INT64 = input length in bytes,
+# LIST<STRING> = the lower-cased words of the input.
+-CASE LlmSemanticOperators
+# Exact model usage below assumes the fixed default selectivity (no sampling at plan time) and no
+# answers kept from earlier statements.
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Movie(id INT64 PRIMARY KEY, title STRING, plot STRING);
+---- ok
+-STATEMENT CREATE NODE TABLE Review(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT CREATE REL TABLE REVIEWS(FROM Review TO Movie, MANY_ONE);
+---- ok
+-STATEMENT CREATE (:Movie {id: 1, title: 'Titanic', plot: 'A ship hits an iceberg'}),
+                  (:Movie {id: 2, title: 'Heat', plot: 'Cops chase robbers in LA'});
+---- ok
+-STATEMENT CREATE (:Review {id: 1, text: 'Great acting and music'}),
+                  (:Review {id: 2, text: 'Awful pacing, boring plot'}),
+                  (:Review {id: 3, text: 'Great acting and music'}),
+                  (:Review {id: 4, text: 'The worst heist movie'}),
+                  (:Review {id: 5, text: 'Great acting and music'}),
+                  (:Review {id: 6});
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE r.id IN [1, 2] AND m.id = 1 CREATE (r)-[:REVIEWS]->(m);
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE r.id IN [3, 4, 5] AND m.id = 2 CREATE (r)-[:REVIEWS]->(m);
+---- ok
+
+# Semantic select. Review 6 has a NULL text, so it is not sent to the model and is filtered out.
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (r:Review) WHERE llm('mock', 'is {{r.text}} {negative BOOLEAN}') RETURN r.id ORDER BY r.id;
+---- 2
+2
+4
+# 5 non-NULL rows, 3 distinct texts, one batch.
+-STATEMENT CALL llm_usage() RETURN calls, input_rows, llm_rows, cache_hits, failed_rows;
+---- 1
+1|5|3|2|0
+
+# Semantic projection with several outputs returns a STRUCT.
+-STATEMENT MATCH (m:Movie) RETURN m.title, llm('mock', 'extract the {genre STRING} and {words INT64} from {{m.plot}}') ORDER BY m.title;
+---- 2
+Heat|{genre: cops, words: 24}
+Titanic|{genre: a, words: 22}
+-STATEMENT MATCH (m:Movie)
+           WITH m, llm('mock', 'extract the {genre STRING} and {words INT64} from {{m.plot}}') AS info
+           RETURN m.title, info.genre, info.words ORDER BY m.title;
+---- 2
+Heat|cops|24
+Titanic|a|22
+
+# Semantic UNWIND over a LIST output.
+-STATEMENT MATCH (m:Movie) WHERE m.id = 1 UNWIND llm('mock', 'list the {themes LIST<STRING>} in {{m.plot}}') AS theme RETURN theme;
+---- 5
+a
+ship
+hits
+an
+iceberg
+
+# Semantic aggregate: one model answer per group.
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie) RETURN m.title, llm_agg(r.text, 'mock', 'summarize the {summary STRING}') ORDER BY m.title;
+---- 2
+Heat|3 values
+Titanic|2 values
+# The request carries the values of the group: 'mock:echo' answers a group with its input fields as
+# the model gets them.
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie) WHERE m.id = 1 RETURN llm_agg(r.text, 'mock:echo', 'summarize the {summary STRING}');
+---- 1
+{"values":["Great acting and music","Awful pacing, boring plot"]}
+
+# Semantic relation (table generation).
+-STATEMENT CALL llm_generate('mock', 'list maturity {label STRING} and {rank INT64}') RETURN label, rank ORDER BY rank;
+---- 3
+label_1|1
+label_2|2
+label_3|3
+
+# Batching and deduplication: 3 distinct texts with llm_batch_size=2 need 2 calls.
+-STATEMENT CALL llm_batch_size=2;
+---- ok
+-STATEMENT CALL current_setting('llm_batch_size') RETURN *;
+---- 1
+2
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (r:Review) RETURN r.id, llm('mock', 'is {{r.text}} {negative BOOLEAN}') ORDER BY r.id;
+---- 6
+1|False
+2|True
+3|False
+4|True
+5|False
+6|
+-STATEMENT CALL llm_usage() RETURN calls, input_rows, llm_rows, cache_hits;
+---- 1
+2|5|3|2
+
+# A zero-argument macro can carry the model configuration.
+-STATEMENT CREATE MACRO mockmodel() AS {model: 'mock:v1', batch_size: 1};
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (m:Movie) RETURN m.title, llm('mockmodel', 'is {{m.plot}} {negative BOOLEAN}') ORDER BY m.title;
+---- 2
+Heat|False
+Titanic|False
+-STATEMENT CALL llm_usage() RETURN calls, llm_rows;
+---- 1
+2|2
+
+# Cost guard.
+-STATEMENT CALL llm_batch_size=1;
+---- ok
+-STATEMENT CALL llm_max_calls=1;
+---- ok
+-STATEMENT MATCH (m:Movie) RETURN llm('mock', 'is {{m.plot}} {negative BOOLEAN}');
+---- error
+Runtime exception: llm: this query needs more than llm_max_calls=1 model calls for one llm expression. Raise the limit with CALL llm_max_calls=<n>.
+-STATEMENT CALL llm_max_calls=1000;
+---- ok
+
+# Argument checks.
+-STATEMENT MATCH (m:Movie) RETURN llm('mock', m.title);
+---- error
+Binder exception: llm: the prompt argument must be a string literal.
+-STATEMENT MATCH (r:Review) RETURN llm_agg(r.text, 'mock', 'summarize {{r.text}}');
+---- error
+Binder exception: llm_agg: the prompt must not contain {{...}} inputs; the values to aggregate are passed as the first argument.
+
+# Whole nodes, relationships and paths are sent as JSON without internal ids. 'mock:echo' answers a
+# STRING output with the serialized inputs, so these statements show exactly what the model gets.
+-CASE LlmStructuredInputs
+# Exact model usage below assumes no answers kept from earlier statements.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Movie(id INT64 PRIMARY KEY, title STRING, plot STRING);
+---- ok
+-STATEMENT CREATE NODE TABLE Review(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT CREATE REL TABLE REVIEWS(FROM Review TO Movie, stars INT64);
+---- ok
+-STATEMENT CREATE (:Movie {id: 1, title: 'Titanic', plot: 'A ship hits an iceberg'}), (:Movie {id: 2, title: 'Heat'});
+---- ok
+-STATEMENT CREATE (:Review {id: 1, text: 'Great acting'}), (:Review {id: 2, text: 'Awful pacing'});
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE r.id = 1 AND m.id = 1 CREATE (r)-[:REVIEWS {stars: 5}]->(m);
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE r.id = 2 AND m.id = 1 CREATE (r)-[:REVIEWS]->(m);
+---- ok
+# A node: its label and its non-NULL properties (Heat has no plot).
+-STATEMENT MATCH (m:Movie) RETURN llm('mock:echo', 'describe {{m}} {s STRING}') ORDER BY m.id;
+---- 2
+[{"label":"Movie","properties":{"id":1,"title":"Titanic","plot":"A ship hits an iceberg"}}]
+[{"label":"Movie","properties":{"id":2,"title":"Heat"}}]
+# A relationship names its endpoints by label and primary key, in the stored direction even when
+# the pattern is matched the other way round.
+-STATEMENT MATCH (r:Review)-[e:REVIEWS]->(m:Movie) WHERE r.id = 1 RETURN llm('mock:echo', 'describe {{e}} {s STRING}');
+---- 1
+[{"type":"REVIEWS","from":{"label":"Review","id":1},"to":{"label":"Movie","id":1},"properties":{"stars":5}}]
+-STATEMENT MATCH (m:Movie)<-[e:REVIEWS]-(r:Review) WHERE r.id = 1 RETURN llm('mock:echo', 'describe {{e}} {s STRING}');
+---- 1
+[{"type":"REVIEWS","from":{"label":"Review","id":1},"to":{"label":"Movie","id":1},"properties":{"stars":5}}]
+-STATEMENT MATCH (m:Movie)-[e]-(r) WHERE r.id = 2 RETURN llm('mock:echo', 'describe {{e}} {s STRING}');
+---- 1
+[{"type":"REVIEWS","from":{"label":"Review","id":2},"to":{"label":"Movie","id":1},"properties":{}}]
+# A path lists its nodes and relationships in order; a relationship says whether it points along
+# the path.
+-STATEMENT MATCH p = (m:Movie)<-[:REVIEWS]-(r:Review) WHERE r.id = 1 RETURN llm('mock:echo', 'describe {{p}} {s STRING}');
+---- 1
+[[{"label":"Movie","properties":{"id":1,"title":"Titanic","plot":"A ship hits an iceberg"}},{"type":"REVIEWS","direction":"backward","properties":{"stars":5}},{"label":"Review","properties":{"id":1,"text":"Great acting"}}]]
+# {{var {.a, .b}}} sends only the listed properties.
+-STATEMENT MATCH (r:Review)-[e:REVIEWS]->(m:Movie) WHERE r.id = 1 RETURN llm('mock:echo', 'compare {{m {.title}}} with {{e {.stars}}} {s STRING}');
+---- 1
+[{"title":"Titanic"},{"stars":5}]
+-STATEMENT MATCH (m:Movie) RETURN llm('mock', 'is {{m {.year}}} old {x BOOLEAN}');
+---- error
+Binder exception: Cannot find property year for m.
+-STATEMENT MATCH (m:Movie) RETURN llm('mock', 'is {{m.title {.a}}} old {x BOOLEAN}');
+---- error
+Binder exception: llm: {{m.title{.a}}} lists properties of m.title, which is not a node, relationship or struct.
+-STATEMENT MATCH (m:Movie) RETURN llm('mock', 'is {{m {title}}} old {x BOOLEAN}');
+---- error
+Binder exception: llm: invalid input placeholder '{{m {title}}}'. Expected {{variable}}, {{variable.property}}, {{variable {.property, ...}}} or, for a relationship, {{variable, INC}} / {{variable, EXC}}; for an image, {{variable.property, IMAGE}}; in place of a variable, start_node(r), end_node(r) or previous(r).
+# Two llm expressions that ask the same question (prompts differ only in variable names) share
+# their answers: Titanic is sent once, not twice.
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (a:Movie), (b:Movie) WHERE a.id = 1 RETURN b.id, llm('mock', 'is {{a.title}} sad {x BOOLEAN}'), llm('mock', 'is {{b.title}} sad {x BOOLEAN}') ORDER BY b.id;
+---- 2
+1|False|False
+2|False|False
+# The call on a is evaluated once, for the one movie a, and the call on b for the two movies b: the
+# semantic buffer keeps the movies b of a as a list instead of flattening the pairs.
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows, cache_hits;
+---- 1
+3|2|1
+-STATEMENT CALL llm_share_cache=false;
+---- ok
+-STATEMENT MATCH (a:Movie), (b:Movie) WHERE a.id = 1 RETURN b.id, llm('mock', 'is {{a.title}} sad {x BOOLEAN}'), llm('mock', 'is {{b.title}} sad {x BOOLEAN}') ORDER BY b.id;
+---- 2
+1|False|False
+2|False|False
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows, cache_hits;
+---- 1
+3|3|0
+
+-CASE LlmSemanticPathPruning
+# Exact model usage below assumes the fixed default selectivity (no sampling at plan time) and no
+# answers kept from earlier statements.
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+# The mock model answers true for notes containing "bad". Roads from A: A->B->D->E, B->F,
+# D->F, E->F, F->A, A->C->D, and G->A, which no search from A reaches. Roads are 1 km long, except
+# A->B (5), B->F (9) and D->E (2).
+-STATEMENT CREATE NODE TABLE City(name STRING PRIMARY KEY, note STRING);
+---- ok
+-STATEMENT CREATE REL TABLE Road(FROM City TO City, kind STRING, km INT64);
+---- ok
+-STATEMENT CREATE (:City {name: 'A', note: 'start'}), (:City {name: 'B', note: 'bad'}), (:City {name: 'C', note: 'fine'}), (:City {name: 'D', note: 'bad'}), (:City {name: 'E', note: 'fine'}), (:City {name: 'F', note: 'bad'}), (:City {name: 'G', note: 'bad'});
+---- ok
+-STATEMENT UNWIND [['A','B','bad'], ['A','C','fine'], ['B','D','bad'], ['C','D','bad'], ['D','E','bad'], ['B','F','fine'], ['D','F','bad'], ['E','F','fine'], ['F','A','bad'], ['G','A','bad']] AS road MATCH (x:City), (y:City) WHERE x.name = road[1] AND y.name = road[2] CREATE (x)-[:Road {kind: road[3]}]->(y);
+---- ok
+-STATEMENT MATCH (x:City)-[r:Road]->(y:City) SET r.km = CASE x.name + y.name WHEN 'AB' THEN 5 WHEN 'BF' THEN 9 WHEN 'DE' THEN 2 ELSE 1 END;
+---- ok
+# An expensive path node predicate is judged during the search, only on the nodes about to be
+# extended: B and C before the second hop, then D and F (reached through B) before the third.
+# C fails, so nothing is extended from it.
+-STATEMENT MATCH (a:City)-[r:Road* 1..3 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 7
+A|3|[B,F]
+B|1|[]
+C|1|[]
+D|2|[B]
+E|3|[B,D]
+F|2|[B]
+F|3|[B,D]
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+4
+# The same rows when the whole node table is judged before the search.
+-STATEMENT CALL semantic_path_pruning=false;
+---- ok
+-STATEMENT MATCH (a:City)-[r:Road* 1..3 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 7
+A|3|[B,F]
+B|1|[]
+C|1|[]
+D|2|[B]
+E|3|[B,D]
+F|2|[B]
+F|3|[B,D]
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+7
+-STATEMENT CALL semantic_path_pruning=true;
+---- ok
+# The cheap part of a predicate still filters the whole table up front, and the expensive part is
+# asked only about reached nodes that pass it: D fails n.name <> 'D' and is not judged.
+-STATEMENT MATCH (a:City)-[r:Road* 1..3 (e, n | WHERE n.name <> 'D' AND llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 5
+A|3|[B,F]
+B|1|[]
+C|1|[]
+D|2|[B]
+F|2|[B]
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+3
+# An expensive predicate on the end node is judged on the reached nodes only (A to F, not G),
+# after the search from each start node.
+-STATEMENT MATCH (a:City)-[r:Road* 1..3 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' AND llm('mock', 'is {{b.note}} ok {x BOOLEAN}') RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 4
+B|1|[]
+D|2|[B]
+F|2|[B]
+F|3|[B,D]
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+10
+-STATEMENT MATCH (a:City)-[r:Road* 0..2]->(b:City) WHERE a.name = 'A' AND llm('mock', 'is {{b.note}} ok {x BOOLEAN}') RETURN b.name, length(r);
+---- 4
+B|1
+D|2
+D|2
+F|2
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+5
+# Both directions: from A, B, F and G (bad) are extended, C (fine) is not.
+-STATEMENT MATCH (a:City)-[r:Road* 1..2 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]-(b:City) WHERE a.name = 'A' RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 12
+A|2|[B]
+A|2|[F]
+A|2|[G]
+B|1|[]
+B|2|[F]
+C|1|[]
+D|2|[B]
+D|2|[F]
+E|2|[F]
+F|1|[]
+F|2|[B]
+G|1|[]
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+4
+# With several start nodes the nodes are judged level by level for all of them at once: A, B and C
+# (reached from A or G in one hop), then D and F. Each node is judged once.
+-STATEMENT MATCH (a:City)-[r:Road* 1..3 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name IN ['A', 'G'] RETURN a.name, b.name, length(r), properties(nodes(r), 'name');
+---- 8
+A|A|3|[B,F]
+A|B|1|[]
+A|C|1|[]
+A|D|2|[B]
+A|E|3|[B,D]
+A|F|2|[B]
+A|F|3|[B,D]
+G|A|1|[]
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+5
+# An expensive relationship predicate is judged in one batch per search level, for the edges of
+# the nodes about to be extended: A's two roads, then B's two, then D's two. Only roads of kind
+# "bad" are followed.
+-STATEMENT MATCH (a:City)-[r:Road* 1..3 (e, n | WHERE llm('mock', 'is {{e.kind}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 4
+B|1|[]
+D|2|[B]
+E|3|[B,D]
+F|3|[B,D]
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+6
+# Together with a node predicate and a cheap relationship predicate, which stays in the scans; the
+# same rows as without pruning.
+-STATEMENT MATCH (a:City)-[r:Road* 1..3 (e, n | WHERE e.kind <> 'x' AND llm('mock', 'is {{e {.kind}}} ok {x BOOLEAN}') AND llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 4
+B|1|[]
+D|2|[B]
+E|3|[B,D]
+F|3|[B,D]
+-STATEMENT CALL semantic_path_pruning=false;
+---- ok
+-STATEMENT MATCH (a:City)-[r:Road* 1..3 (e, n | WHERE e.kind <> 'x' AND llm('mock', 'is {{e {.kind}}} ok {x BOOLEAN}') AND llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 4
+B|1|[]
+D|2|[B]
+E|3|[B,D]
+F|3|[B,D]
+-STATEMENT CALL semantic_path_pruning=true;
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+# A predicate in a recursive pattern cannot use the relationship as a whole without saying whether
+# its endpoints go with it (see LlmRelationshipEndpointOptions).
+-STATEMENT MATCH (a:City)-[r:Road* 1..3 (e, n | WHERE llm('mock', 'is {{e}} ok {x BOOLEAN}'))]->(b:City) RETURN count(*);
+---- error(regex)
+^Binder exception: Cannot evaluate .* because it uses e as a whole\. A predicate in a recursive pattern can use the properties of e, and llm\(\) can take it as \{\{e, EXC\}\} or \{\{e, INC\}\}\.$
+# Shortest path searches judge the nodes they are about to extend too (M5 phase 3). As in
+# variable-length joins, the predicate applies to the intermediate nodes only: C fails and is not
+# extended, but it is still the end of a path. B and C are judged before the second iteration,
+# then D and F (reached through B) before the third; E is reached in the last one and not judged.
+-STATEMENT MATCH (a:City)-[r:Road* SHORTEST 1..3 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 5
+B|1|[]
+C|1|[]
+D|2|[B]
+E|3|[B,D]
+F|2|[B]
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+4
+-STATEMENT MATCH (a:City)-[r:Road* ALL SHORTEST 1..3 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, length(r);
+---- 5
+B|1
+C|1
+D|2
+E|3
+F|2
+-STATEMENT MATCH (a:City)-[r:Road* WSHORTEST(km) 1..3 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, cost(r), properties(nodes(r), 'name');
+---- 5
+B|5.000000|[]
+C|1.000000|[]
+D|6.000000|[B]
+E|8.000000|[B,D]
+F|7.000000|[B,D]
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+8
+# The same rows when the whole node table is judged before the search; the search direction does
+# not change them.
+-STATEMENT CALL semantic_path_pruning=false;
+---- ok
+-STATEMENT MATCH (a:City)-[r:Road* SHORTEST 1..3 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 5
+B|1|[]
+C|1|[]
+D|2|[B]
+E|3|[B,D]
+F|2|[B]
+-STATEMENT MATCH (a:City)-[r:Road* WSHORTEST(km) 1..3 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, cost(r), properties(nodes(r), 'name');
+---- 5
+B|5.000000|[]
+C|1.000000|[]
+D|6.000000|[B]
+E|8.000000|[B,D]
+F|7.000000|[B,D]
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+14
+-STATEMENT CALL semantic_placement='pushdown';
+---- ok
+-STATEMENT MATCH (a:City)-[r:Road* SHORTEST 1..3 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name IN ['A', 'G'] AND llm('mock', 'is {{b.note}} ok {x BOOLEAN}') RETURN a.name, b.name, length(r);
+---- 3
+A|B|1
+A|D|2
+A|F|2
+-STATEMENT CALL semantic_path_pruning=true;
+---- ok
+-STATEMENT MATCH (a:City)-[r:Road* SHORTEST 1..3 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name IN ['A', 'G'] AND llm('mock', 'is {{b.note}} ok {x BOOLEAN}') RETURN a.name, b.name, length(r);
+---- 3
+A|B|1
+A|D|2
+A|F|2
+-STATEMENT CALL semantic_placement='cost';
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+# An end node predicate is judged after the search, on the reached nodes only: from A within two
+# roads, B and C, then D and F (G is never reached).
+-STATEMENT MATCH (a:City)-[r:Road* SHORTEST 1..2]->(b:City) WHERE a.name = 'A' AND llm('mock', 'is {{b.note}} ok {x BOOLEAN}') RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 3
+B|1|[]
+D|2|[B]
+F|2|[B]
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+4
+# A relationship predicate is judged per iteration for the edges of the nodes about to be extended.
+-STATEMENT MATCH (a:City)-[r:Road* SHORTEST 1..3 (e, n | WHERE llm('mock', 'is {{e.kind}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 4
+B|1|[]
+D|2|[B]
+E|3|[B,D]
+F|3|[B,D]
+-STATEMENT MATCH (a:City)-[r:Road* WSHORTEST(km) 1..3 (e, n | WHERE llm('mock', 'is {{e.kind}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'A' RETURN b.name, cost(r);
+---- 4
+B|5.000000
+D|6.000000
+E|8.000000
+F|7.000000
+# With several start nodes, the nodes are judged level by level for all of them at once.
+-STATEMENT MATCH (a:City)-[r:Road* SHORTEST 1..3 (e, n | WHERE llm('mock', 'is {{n.note}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name IN ['A', 'G', 'C'] RETURN a.name, b.name, length(r);
+---- 10
+A|B|1
+A|C|1
+A|D|2
+A|E|3
+A|F|2
+C|A|3
+C|D|1
+C|E|2
+C|F|2
+G|A|1
+
+-CASE LlmPlanTimeRewrites
+# mock:decompose answers the planner's questions by fixed rules (llm_rewrite.cpp): "every node" splits
+# a path predicate into conditions on every node, "every stop after the start" into conditions on
+# the intermediate and end nodes, "some node" into "at least one intermediate node", "every edge"
+# into a condition on every relationship, and "same" splits a predicate on two unconnected nodes
+# into extracting a key from each. The rewritten llm() calls use the same mock model, which answers
+# true for inputs containing "bad" and extracts the first word of a STRING input.
+-STATEMENT CREATE NODE TABLE City(name STRING PRIMARY KEY, note STRING);
+---- ok
+-STATEMENT CREATE REL TABLE Road(FROM City TO City, kind STRING);
+---- ok
+-STATEMENT CREATE (:City {name: 'A', note: 'start'}), (:City {name: 'B', note: 'bad'}), (:City {name: 'C', note: 'fine'}), (:City {name: 'D', note: 'bad'}), (:City {name: 'E', note: 'fine'}), (:City {name: 'F', note: 'bad'}), (:City {name: 'G', note: 'bad'});
+---- ok
+-STATEMENT UNWIND [['A','B','bad'], ['A','C','fine'], ['B','D','bad'], ['C','D','bad'], ['D','E','bad'], ['B','F','fine'], ['D','F','bad'], ['E','F','fine'], ['F','A','bad'], ['G','A','bad']] AS road MATCH (x:City), (y:City) WHERE x.name = road[1] AND y.name = road[2] CREATE (x)-[:Road {kind: road[3]}]->(y);
+---- ok
+-STATEMENT CREATE NODE TABLE Person(name STRING PRIMARY KEY, city STRING);
+---- ok
+-STATEMENT CREATE NODE TABLE Town(name STRING PRIMARY KEY);
+---- ok
+-STATEMENT CREATE (:Person {name: 'p1', city: 'paris france'}), (:Person {name: 'p2', city: 'tokyo japan'}), (:Person {name: 'p3', city: 'berlin'}), (:Person {name: 'p4', city: 'Paris'});
+---- ok
+-STATEMENT CREATE (:Town {name: 'Paris'}), (:Town {name: 'Tokyo'}), (:Town {name: 'Rome'});
+---- ok
+# Every node: the same rows as the hand-written conditions on the start node, every intermediate
+# node (judged during the search) and the end node.
+-STATEMENT MATCH p = (a:City)-[r:Road*1..3]->(b:City) WHERE a.name = 'B' AND llm('mock:decompose', 'is every node of {{p}} ok {x BOOLEAN}') RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 3
+D|1|[]
+F|1|[]
+F|2|[D]
+-STATEMENT MATCH (a:City)-[r:Road*1..3 (e, n | WHERE llm('mock', 'is {{n}} ok {x BOOLEAN}'))]->(b:City) WHERE a.name = 'B' AND llm('mock', 'is {{a}} ok {x BOOLEAN}') AND llm('mock', 'is {{b}} ok {x BOOLEAN}') RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 3
+D|1|[]
+F|1|[]
+F|2|[D]
+# Every stop after the start: the intermediate and end nodes only (A itself is not "bad").
+-STATEMENT MATCH p = (a:City)-[r:Road*1..3]->(b:City) WHERE a.name = 'A' AND llm('mock:decompose', 'is every stop after the start of {{p}} ok {x BOOLEAN}') RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 4
+B|1|[]
+D|2|[B]
+F|2|[B]
+F|3|[B,D]
+# Some intermediate node.
+-STATEMENT MATCH p = (a:City)-[r:Road*2..2]->(b:City) WHERE a.name = 'A' AND llm('mock:decompose', 'does some node of {{p}} look ok {x BOOLEAN}') RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 2
+D|2|[B]
+F|2|[B]
+# Every relationship, asked with its properties.
+-STATEMENT MATCH p = (a:City)-[r:Road*1..3]->(b:City) WHERE a.name = 'A' AND llm('mock:decompose', 'is every edge of {{p}} ok {x BOOLEAN}') RETURN b.name, length(r), properties(nodes(r), 'name');
+---- 4
+B|1|[]
+D|2|[B]
+E|3|[B,D]
+F|3|[B,D]
+# Without the rewrite, the whole path is judged (the mock finds "bad" somewhere in most paths).
+-STATEMENT CALL semantic_path_decomposition=false;
+---- ok
+-STATEMENT MATCH p = (a:City)-[r:Road*1..3]->(b:City) WHERE a.name = 'B' AND llm('mock:decompose', 'is every node of {{p}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+9
+-STATEMENT CALL semantic_path_decomposition=true;
+---- ok
+# A predicate on two unconnected nodes becomes an equality of keys extracted from each side: one
+# input per person and per town instead of one per pair, joined by hash on the keys.
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (x:Person), (y:Town) WHERE llm('mock:decompose', 'do {{x.city}} and {{y.name}} name the same place {x BOOLEAN}') RETURN x.name, y.name;
+---- 3
+p1|Paris
+p2|Tokyo
+p4|Paris
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+7
+-STATEMENT CALL semantic_join_decomposition=false;
+---- ok
+-STATEMENT MATCH (x:Person), (y:Town) WHERE llm('mock:decompose', 'do {{x.city}} and {{y.name}} name the same place {x BOOLEAN}') RETURN x.name, y.name;
+---- 0
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+12
+-STATEMENT CALL semantic_join_decomposition=true;
+---- ok
+# The plain mock model answers every planner question with "cannot be split".
+-STATEMENT MATCH (x:Person), (y:Town) WHERE llm('mock', 'do {{x.city}} and {{y.name}} name the same place {x BOOLEAN}') RETURN x.name, y.name;
+---- 0
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+12
+# An equality between expressions without llm() keeps the cross product (expression join keys
+# are used for expensive equalities only); the rows are the same either way.
+-STATEMENT MATCH (x:Person), (y:Town) WHERE lower(x.city) = lower(y.name) RETURN x.name, y.name;
+---- 1
+p4|Paris
+
+# A decomposed self-join with a cheap condition on both sides (a.id <> b.id) is still a hash join on
+# the extracted keys (2026-11-15). Before, the condition's FILTER sat between the decomposed
+# equality and the cross product, so the keys were compared pair by pair: 60 rows (30 pairs, two
+# keys each) reached llm() instead of 12 (each of the 6 rows once per side).
+-CASE LlmJoinDecompositionSelfJoin
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CREATE NODE TABLE Txt(id INT64 PRIMARY KEY, t STRING);
+---- ok
+-STATEMENT CREATE (:Txt {id: 1, t: 'red'}), (:Txt {id: 2, t: 'red'}), (:Txt {id: 3, t: 'blue'}), (:Txt {id: 4, t: 'blue'}), (:Txt {id: 5, t: 'green'}), (:Txt {id: 6, t: 'gold'});
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (a:Txt), (b:Txt) WHERE llm('mock:decompose', 'do {{a.t}} and {{b.t}} name the same colour {x BOOLEAN}') RETURN a.id, b.id;
+---- 10
+1|1
+1|2
+2|1
+2|2
+3|3
+3|4
+4|3
+4|4
+5|5
+6|6
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+12
+-STATEMENT MATCH (a:Txt), (b:Txt) WHERE a.id <> b.id AND llm('mock:decompose', 'do {{a.t}} and {{b.t}} name the same colour {x BOOLEAN}') RETURN a.id, b.id;
+---- 4
+1|2
+2|1
+3|4
+4|3
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+12
+
+# Semantic joins across three or four patterns (2026-11-19, SemBench E-Commerce Q10 and Q11: shoes,
+# bottom, top and accessory of one brand). Each one runs after the first cross product that brings
+# in both of its nodes, not over every combination of all patterns (which ran out of memory on
+# Q11); the next pattern is one that a semantic join connects to those already taken. Before, the
+# chains below sent 600 and 1,938 inputs to the model, and the reordered one 47 (now 32, 350 to
+# 410 depending on the threads, and 12). A semantic join across patterns is never pulled up, not
+# even with semantic_placement=PULLUP: it already runs after the joins of its patterns, and pulled
+# up after the last cross product, a decomposed one stayed a filter over every combination instead
+# of becoming a hash join (Q11 ran out of memory in one of three runs, 2026-11-19). The last case,
+# pulled up with decomposition, sent 262 inputs before and 70 now.
+-CASE LlmSemanticJoinChain
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CREATE NODE TABLE Txt(id INT64 PRIMARY KEY, t STRING);
+---- ok
+-STATEMENT CREATE (:Txt {id: 1, t: 'red'}), (:Txt {id: 2, t: 'red'}), (:Txt {id: 3, t: 'red'}), (:Txt {id: 4, t: 'blue'}), (:Txt {id: 5, t: 'blue'}), (:Txt {id: 6, t: 'green bad'});
+---- ok
+-STATEMENT MATCH (a:Txt), (b:Txt), (c:Txt) WHERE llm('mock:decompose', 'do {{a.t}} and {{b.t}} name the same colour {x BOOLEAN}') AND llm('mock:decompose', 'do {{b.t}} and {{c.t}} name the same colour {x BOOLEAN}') RETURN count(*);
+---- 1
+36
+-STATEMENT CALL llm_usage() RETURN input_rows < 100;
+---- 1
+True
+-STATEMENT MATCH (a:Txt), (b:Txt), (c:Txt) WHERE a.id < b.id AND b.id < c.id AND llm('mock:decompose', 'do {{a.t}} and {{b.t}} name the same colour {x BOOLEAN}') AND llm('mock:decompose', 'do {{b.t}} and {{c.t}} name the same colour {x BOOLEAN}') RETURN a.id, b.id, c.id;
+---- 1
+1|2|3
+-STATEMENT CALL semantic_join_decomposition=false;
+---- ok
+-STATEMENT MATCH (a:Txt), (b:Txt), (c:Txt), (d:Txt) WHERE llm('mock', 'are {{a.t}} and {{b.t}} fine {x BOOLEAN}') AND llm('mock', 'are {{b.t}} and {{c.t}} fine {x BOOLEAN}') AND llm('mock', 'are {{c.t}} and {{d.t}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+96
+-STATEMENT CALL llm_usage() RETURN input_rows < 1000;
+---- 1
+True
+-STATEMENT MATCH (a:Txt), (c:Txt), (b:Txt) WHERE a.id = 1 AND llm('mock', 'are {{a.t}} and {{b.t}} fine {x BOOLEAN}') AND llm('mock', 'are {{b.t}} and {{c.t}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+6
+-STATEMENT CALL llm_usage() RETURN input_rows < 30;
+---- 1
+True
+-STATEMENT CALL semantic_placement='PULLUP';
+---- ok
+-STATEMENT MATCH (a:Txt), (b:Txt), (c:Txt), (d:Txt) WHERE llm('mock', 'are {{a.t}} and {{b.t}} fine {x BOOLEAN}') AND llm('mock', 'are {{b.t}} and {{c.t}} fine {x BOOLEAN}') AND llm('mock', 'are {{c.t}} and {{d.t}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+96
+-STATEMENT CALL llm_usage() RETURN input_rows < 1000;
+---- 1
+True
+-STATEMENT CALL semantic_join_decomposition=true;
+---- ok
+-STATEMENT MATCH (a:Txt), (b:Txt), (c:Txt) WHERE llm('mock', 'is {{a.t}} fine {x BOOLEAN}') AND llm('mock', 'is {{b.t}} fine {x BOOLEAN}') AND llm('mock', 'is {{c.t}} fine {x BOOLEAN}') AND llm('mock:decompose', 'do {{a.t}} and {{b.t}} name the same colour {x BOOLEAN}') AND llm('mock:decompose', 'do {{b.t}} and {{c.t}} name the same colour {x BOOLEAN}') RETURN count(*);
+---- 1
+1
+-STATEMENT CALL llm_usage() RETURN input_rows < 150;
+---- 1
+True
+
+# Join decomposition for two nodes of one pattern and for a difference (2026-11-16, SemBench Movie
+# Q5-Q7: pairs of reviews of one film with the same or the opposite sentiment). Two reviews of one
+# film, (a)-[:Of]->(f)<-[:Of]-(b), are not joined by a relationship, so the predicate on (a, b) is
+# split; with " opposite " the mock planner answers "not equal" and the keys must differ. A review
+# and its film are joined directly and are left alone.
+-CASE LlmJoinDecompositionOnePattern
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CREATE NODE TABLE Film(id STRING PRIMARY KEY);
+---- ok
+-STATEMENT CREATE NODE TABLE Rev(id INT64 PRIMARY KEY, t STRING);
+---- ok
+-STATEMENT CREATE REL TABLE Of(FROM Rev TO Film);
+---- ok
+-STATEMENT CREATE (:Film {id: 'red'}), (:Film {id: 'blue'});
+---- ok
+-STATEMENT UNWIND [['1', 'red', 'red'], ['2', 'red', 'red'], ['3', 'blue', 'red'], ['4', 'gold', 'red'], ['5', 'blue', 'blue'], ['6', 'blue', 'blue']] AS r MATCH (f:Film {id: r[3]}) CREATE (:Rev {id: CAST(r[1] AS INT64), t: r[2]})-[:Of]->(f);
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (a:Rev)-[:Of]->(f:Film)<-[:Of]-(b:Rev) WHERE a.id <> b.id AND llm('mock:decompose', 'do {{a.t}} and {{b.t}} name the same colour {x BOOLEAN}') RETURN a.id, b.id;
+---- 4
+1|2
+2|1
+5|6
+6|5
+# 14 pairs bring 28 keys to the two llm() calls, which share one cache: 3 distinct texts are sent.
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows;
+---- 1
+28|3
+# The mock's values for "opposite" are red and blue, with "other": review 4 (gold) fits neither,
+# so it is in no pair.
+-STATEMENT MATCH (a:Rev)-[:Of]->(f:Film)<-[:Of]-(b:Rev) WHERE a.id <> b.id AND llm('mock:decompose', 'do {{a.t}} and {{b.t}} have opposite colours {x BOOLEAN}') RETURN a.id, b.id;
+---- 4
+1|3
+2|3
+3|1
+3|2
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows;
+---- 1
+28|3
+# A review and its film: joined by a relationship, so the predicate stays a question per pair; the
+# mock model answers yes only for inputs with "bad". (Split, it would match reviews 1, 2, 5, 6.)
+-STATEMENT MATCH (a:Rev)-[:Of]->(f:Film) WHERE llm('mock:decompose', 'do {{a.t}} and {{f.id}} name the same colour {x BOOLEAN}') RETURN a.id;
+---- 0
+# One question per (review, film): 6 rows, 4 distinct.
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows;
+---- 1
+6|4
+# A difference on two unconnected nodes: 2 red reviews times 3 blue ones.
+-STATEMENT MATCH (a:Rev), (b:Rev) WHERE a.id < b.id AND llm('mock:decompose', 'do {{a.t}} and {{b.t}} have opposite colours {x BOOLEAN}') RETURN count(*);
+---- 1
+6
+# 15 pairs. The colour of a is asked once for each of the 5 reviews a that have a pair, not once
+# for each pair: the semantic buffer keeps the reviews b of one a as a list (5 + 15 inputs; with
+# semantic_buffer=false the pairs are flattened first, 15 + 15).
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows;
+---- 1
+20|3
+-STATEMENT CALL semantic_join_decomposition=false;
+---- ok
+-STATEMENT MATCH (a:Rev)-[:Of]->(f:Film)<-[:Of]-(b:Rev) WHERE a.id <> b.id AND llm('mock:decompose', 'do {{a.t}} and {{b.t}} have opposite colours {x BOOLEAN}') RETURN count(*);
+---- 1
+0
+# Without the rewrite the 14 pairs are asked as pairs: 8 distinct pairs of texts.
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows;
+---- 1
+14|8
+
+-CASE LlmSelectivityEstimation
+# Before planning, an llm() predicate on one node is judged for semantic_selectivity_samples random
+# nodes of its table to estimate how many rows it keeps (M3 phase 4). The mock model answers true
+# for inputs containing "bad": one in twenty of the a values (1,000 distinct) and half of the b
+# values (700 distinct). Answers are not kept across statements here, so that every query pays for
+# its inputs (see LlmCostKnowsAnswers for the answer store).
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Item(id INT64 PRIMARY KEY, a STRING, b STRING);
+---- ok
+-STATEMENT UNWIND range(1, 1000) AS i CREATE (:Item {id: i, a: CASE WHEN i % 20 = 0 THEN 'bad ' ELSE 'good ' END + CAST(i AS STRING), b: CASE WHEN i % 2 = 0 THEN 'bad ' ELSE 'good ' END + CAST(i % 700 AS STRING)});
+---- ok
+# Without estimates both predicates keep 10% of the rows, so the one on b, with fewer distinct
+# inputs, runs first: 1,000 rows reach it and its 500 passing rows reach the one on a.
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (n:Item) WHERE llm('mock', 'is {{n.a}} ok {x BOOLEAN}') AND llm('mock', 'is {{n.b}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+50
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+1500
+# With the samples, the predicate on a runs first (1,000 / (1 - 0.04) < 700 / (1 - 0.5)). At most
+# one of a's first 32 samples passes, too few to tell how rare it is, so its sample is doubled to
+# 64 (M5 phase 2): 64 + 32 sampled rows, then 1,000 rows for a and its 50 passing rows for b.
+-STATEMENT CALL semantic_selectivity_samples=32;
+---- ok
+-STATEMENT MATCH (n:Item) WHERE llm('mock', 'is {{n.a}} ok {x BOOLEAN}') AND llm('mock', 'is {{n.b}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+50
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+1146
+# The estimates are kept on the database: the same query samples nothing again.
+-STATEMENT MATCH (n:Item) WHERE llm('mock', 'is {{n.a}} ok {x BOOLEAN}') AND llm('mock', 'is {{n.b}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+50
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+1050
+# semantic_selectivity() lists them: 2 passes among a's 64 samples (estimate 2.5 / 65), 16 among
+# b's 32. The mock model is not asked how rare a predicate is.
+-STATEMENT CALL semantic_selectivity() RETURN tables, samples, passed, model_estimate, round(selectivity, 3);
+---- 2
+Item (1000 rows)|64|2||0.038000
+Item (1000 rows)|32|16||0.500000
+# A predicate on the end node of a variable-length path, on a scan joined with the path, is judged
+# only for the end nodes the search reaches (M3 phase 2). The cost now counts it so and keeps it
+# there, instead of moving it after the joins, where every path row reaches it: 15 paths end at 7
+# distinct nodes.
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CREATE NODE TABLE T(id INT64 PRIMARY KEY, note STRING);
+---- ok
+-STATEMENT CREATE REL TABLE E(FROM T TO T);
+---- ok
+-STATEMENT UNWIND range(0, 299) AS i CREATE (:T {id: i, note: CASE WHEN i = 6 THEN 'bad' ELSE 'fine' END});
+---- ok
+-STATEMENT UNWIND [[0, 1], [0, 2], [0, 3], [0, 4], [0, 5], [1, 6], [2, 6], [3, 6], [4, 6], [5, 6], [1, 7], [2, 7], [3, 7], [4, 7], [5, 7]] AS e MATCH (x:T), (y:T) WHERE x.id = e[1] AND y.id = e[2] CREATE (x)-[:E]->(y);
+---- ok
+-STATEMENT UNWIND range(100, 298) AS i MATCH (x:T), (y:T) WHERE x.id = i AND y.id = i + 1 CREATE (x)-[:E]->(y);
+---- ok
+-STATEMENT MATCH (a:T)-[e:E*1..2]->(b:T) WHERE a.id = 0 AND llm('mock', 'is {{b.note}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+5
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+7
+-STATEMENT CALL semantic_placement='pullup';
+---- ok
+-STATEMENT MATCH (a:T)-[e:E*1..2]->(b:T) WHERE a.id = 0 AND llm('mock', 'is {{b.note}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+5
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+15
+
+-CASE LlmCostKnowsAnswers
+# The planner looks up a second random sample of each llm() predicate's inputs, without asking the
+# model, and counts the inputs already answered (M5 phase 2). Here every answer of the predicate on
+# b is kept from an earlier query, so it costs nothing and runs first, removing half of the rows
+# before the predicate on a: 64 + 32 sampled rows (b's from the store), 1,000 rows for b, all from
+# the store, and its 500 passing rows for a. Not knowing the answers, a would run first and the
+# model would judge 1,000 rows for it.
+-STATEMENT CREATE NODE TABLE Item(id INT64 PRIMARY KEY, a STRING, b STRING);
+---- ok
+-STATEMENT UNWIND range(1, 1000) AS i CREATE (:Item {id: i, a: CASE WHEN i % 20 = 0 THEN 'bad ' ELSE 'good ' END + CAST(i AS STRING), b: CASE WHEN i % 2 = 0 THEN 'bad ' ELSE 'good ' END + CAST(i % 700 AS STRING)});
+---- ok
+-STATEMENT MATCH (n:Item) WHERE llm('mock', 'is {{n.b}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+500
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (n:Item) WHERE llm('mock', 'is {{n.a}} ok {x BOOLEAN}') AND llm('mock', 'is {{n.b}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+50
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows, stored_hits;
+---- 1
+1596|531|700
+
+-CASE LlmSelectivityConditionsAndPaths
+# M5 phase 2. With a cheap predicate on the same node, an llm() predicate is sampled only among the
+# nodes that pass it, since those are the rows it sees: half of the group-3 notes are bad, against
+# one in twenty overall. The node predicate of a variable-length relationship is sampled too; its
+# selectivity scales the number of longer paths.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE P(id INT64 PRIMARY KEY, grp INT64, note STRING);
+---- ok
+-STATEMENT UNWIND range(0, 999) AS i CREATE (:P {id: i, grp: i % 10, note: CASE WHEN i % 20 = 3 THEN 'bad ' ELSE 'fine ' END + CAST(i AS STRING)});
+---- ok
+-STATEMENT CREATE REL TABLE Q(FROM P TO P);
+---- ok
+-STATEMENT UNWIND range(0, 998) AS i MATCH (x:P), (y:P) WHERE x.id = i AND y.id = i + 1 CREATE (x)-[:Q]->(y);
+---- ok
+-STATEMENT MATCH (x:P)-[:Q]->(y:P) WHERE x.grp = 3 AND llm('mock', 'is {{x.note}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+50
+-STATEMENT MATCH (x:P)-[:Q*1..3 (r, n | WHERE llm('mock', 'is {{n.note}} good {x BOOLEAN}'))]->(y:P) WHERE x.id < 5 RETURN count(*);
+---- 1
+6
+-STATEMENT CALL semantic_selectivity() RETURN condition, samples, passed, round(selectivity, 3);
+---- 2
+EQUALS(x.grp,3)|32|16|0.500000
+|32|5|0.167000
+
+-CASE LlmSearchDirection
+# M5 phase 2. A predicate on the end node of a variable-length path is judged only for the end
+# nodes the search reaches, if the search starts from the other end. The planner compares whole
+# plans with either start, counting the model inputs: from the 200 group-3 nodes the search
+# reaches 600 distinct end nodes (128 more rows are samples); the join order alone would start
+# from the end, whose rare llm() predicate looks more selective, and judge all 2,000 nodes.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE T(id INT64 PRIMARY KEY, grp INT64, note STRING);
+---- ok
+-STATEMENT CREATE REL TABLE E(FROM T TO T);
+---- ok
+-STATEMENT UNWIND range(0, 1999) AS i CREATE (:T {id: i, grp: i % 10, note: CASE WHEN i % 200 = 7 THEN 'bad ' ELSE 'fine ' END + CAST(i AS STRING)});
+---- ok
+-STATEMENT UNWIND range(0, 1999) AS i MATCH (x:T), (y:T) WHERE x.id = i AND y.id = (i * 7 + 3) % 2000 CREATE (x)-[:E]->(y);
+---- ok
+-STATEMENT UNWIND range(0, 1999) AS i MATCH (x:T), (y:T) WHERE x.id = i AND y.id = (i * 13 + 5) % 2000 CREATE (x)-[:E]->(y);
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (s:T)-[:E*1..2]->(t:T) WHERE s.grp = 3 AND llm('mock', 'is {{t.note}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+20
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows;
+---- 1
+728|686
+# An IN list keeps (list size / distinct values) of the rows, like that many equalities, instead
+# of the 10% of other predicates: the search starts from the three nodes.
+-STATEMENT MATCH (s:T)-[:E*1..2]->(t:T) WHERE s.note IN ['fine 1', 'fine 2', 'fine 4'] AND llm('mock', 'is {{t.note}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+0
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows;
+---- 1
+15|15
+-STATEMENT CALL semantic_placement='pushdown';
+---- ok
+-STATEMENT MATCH (s:T)-[:E*1..2]->(t:T) WHERE s.grp = 3 AND llm('mock', 'is {{t.note}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+20
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows;
+---- 1
+2000|2000
+
+-CASE LlmAnswerStore
+# llm() answers are kept across statements (M3 phase 5), under the question and the input: the
+# same question about the same input is not sent to the model again.
+-STATEMENT CREATE NODE TABLE Doc(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT UNWIND range(1, 40) AS i CREATE (:Doc {id: i, text: CASE WHEN i % 4 = 0 THEN 'bad ' ELSE 'fine ' END + CAST(i AS STRING)});
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (d:Doc) WHERE llm('mock', 'is {{d.text}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+10
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows, stored_hits;
+---- 1
+40|40|0
+# The same query again: every answer comes from the store, no model call.
+-STATEMENT MATCH (d:Doc) WHERE llm('mock', 'is {{d.text}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+10
+-STATEMENT CALL llm_usage() RETURN calls, input_rows, llm_rows, stored_hits;
+---- 1
+0|40|0|40
+# Another query asking the same question (variable names do not matter) reuses the answers.
+-STATEMENT MATCH (x:Doc) WHERE x.id <= 8 AND llm('mock', 'is {{x.text}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+2
+-STATEMENT CALL llm_usage() RETURN calls, llm_rows, stored_hits;
+---- 1
+0|0|8
+# A changed input and a new node are asked; the other 39 answers are reused.
+-STATEMENT MATCH (d:Doc) WHERE d.id = 1 SET d.text = 'bad 1';
+---- ok
+-STATEMENT CREATE (:Doc {id: 41, text: 'bad 41'});
+---- ok
+-STATEMENT MATCH (d:Doc) WHERE llm('mock', 'is {{d.text}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+12
+-STATEMENT CALL llm_usage() RETURN llm_rows, stored_hits;
+---- 1
+2|39
+# A different question is not answered from the store.
+-STATEMENT MATCH (d:Doc) WHERE llm('mock', 'is {{d.text}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+12
+-STATEMENT CALL llm_usage() RETURN llm_rows, stored_hits;
+---- 1
+41|0
+# With llm_persistent_cache off nothing is read or written.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT MATCH (d:Doc) WHERE llm('mock', 'is {{d.text}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+12
+-STATEMENT CALL llm_usage() RETURN llm_rows, stored_hits;
+---- 1
+41|0
+-STATEMENT CALL llm_persistent_cache=true;
+---- ok
+# 42 answers to the first question (40 + the changed input + the new node) and 41 to the second.
+-STATEMENT CALL llm_answers() RETURN model, instruction, answers ORDER BY instruction;
+---- 2
+mock|is `$1.text` fine `x` -> x BOOL|41
+mock|is `$1.text` ok `x` -> x BOOL|42
+-STATEMENT CALL llm_clear_answers() RETURN removed;
+---- 1
+83
+-STATEMENT MATCH (d:Doc) WHERE llm('mock', 'is {{d.text}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+12
+-STATEMENT CALL llm_usage() RETURN llm_rows, stored_hits;
+---- 1
+41|0
+
+-CASE LlmAnswerStoreReload
+-SKIP_IN_MEM
+# A database on disk keeps the answers in a file next to it, so they survive reopening it.
+-STATEMENT CREATE NODE TABLE Doc(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT UNWIND range(1, 40) AS i CREATE (:Doc {id: i, text: CASE WHEN i % 4 = 0 THEN 'bad ' ELSE 'fine ' END + CAST(i AS STRING)});
+---- ok
+-STATEMENT MATCH (d:Doc) WHERE llm('mock', 'is {{d.text}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+10
+-RELOADDB
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (d:Doc) WHERE llm('mock', 'is {{d.text}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+10
+-STATEMENT CALL llm_usage() RETURN calls, llm_rows, stored_hits;
+---- 1
+0|0|40
+
+-CASE LlmRetryWithContext
+# Rows a batched reply leaves out are retried together with a few answered rows of the batch, and
+# only then alone (M5 phase 1). mock:drop leaves the last row of every request with several rows
+# out and answers no request with a single row: 40 rows in batches of 16 lose 3 rows, which the
+# 3 retries (each the missing row plus answered rows) answer; retried alone, they would fail.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Doc(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT UNWIND range(1, 40) AS i CREATE (:Doc {id: i, text: CASE WHEN i % 4 = 0 THEN 'bad ' ELSE 'fine ' END + CAST(i AS STRING)});
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (d:Doc) WHERE llm('mock:drop', 'is {{d.text}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+10
+-STATEMENT CALL llm_usage() RETURN calls, llm_rows, failed_rows;
+---- 1
+6|40|0
+
+-CASE LlmBatchedUnwindAndSet
+# llm() in UNWIND and SET is computed by a projection first, in batches, instead of once per row
+# (M5 phase 1); semantic_batching=false restores one call per row.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Item(id INT64 PRIMARY KEY, txt STRING, x STRING);
+---- ok
+-STATEMENT UNWIND range(1, 100) AS i CREATE (:Item {id: i, txt: 'text number ' + CAST(i AS STRING)});
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (n:Item) UNWIND llm('mock', 'list the {words LIST<STRING>} in {{n.txt}}') AS w RETURN count(*), count(DISTINCT w);
+---- 1
+300|102
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+7|100
+-STATEMENT MATCH (n:Item) SET n.x = llm('mock', 'first word of {{n.txt}} {w STRING}');
+---- ok
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+7|100
+-STATEMENT MATCH (n:Item) WHERE n.id <= 2 RETURN n.id, n.x ORDER BY n.id;
+---- 2
+1|text
+2|text
+# After a join, SET reads its rows from an accumulate that keeps the unflat groups and returns one
+# stored tuple at a time; the values are still computed in batches, also when the prompt reads both
+# sides of the join.
+-STATEMENT CREATE NODE TABLE Tag(id INT64 PRIMARY KEY, name STRING);
+---- ok
+-STATEMENT CREATE REL TABLE TAGGED(FROM Item TO Tag);
+---- ok
+-STATEMENT UNWIND range(1, 4) AS i CREATE (:Tag {id: i, name: 'tag ' + CAST(i AS STRING)});
+---- ok
+-STATEMENT MATCH (n:Item), (t:Tag) WHERE t.id = n.id % 4 + 1 CREATE (n)-[:TAGGED]->(t);
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (n:Item)-[:TAGGED]->(t:Tag) SET n.x = llm('mock', 'first word of {{t.name}} and {{n.txt}} {w STRING}');
+---- ok
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+7|100
+-STATEMENT MATCH (n:Item) WHERE n.id <= 2 RETURN n.id, n.x ORDER BY n.id;
+---- 2
+1|tag
+2|tag
+-STATEMENT CALL semantic_batching=false;
+---- ok
+-STATEMENT MATCH (n:Item) SET n.x = llm('mock', 'last check of {{n.txt}} {w STRING}');
+---- ok
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+100|100
+
+-CASE LlmSemanticBuffer
+# After a join a vector holds few tuples, here the two users one user follows. A semantic buffer
+# below the filter or projection keeps the tuples as they arrive, collects the inputs of the llm
+# calls over many vectors and asks for them together (semantic_buffer, on by default). With
+# semantic_buffer=false the flattened input is materialized instead; with semantic_batching=false
+# every vector is asked for on its own.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CALL semantic_selectivity_samples=0;
+---- ok
+-STATEMENT CREATE NODE TABLE U(id INT64 PRIMARY KEY, bio STRING);
+---- ok
+-STATEMENT CREATE REL TABLE F(FROM U TO U);
+---- ok
+-STATEMENT UNWIND range(1, 60) AS i CREATE (:U {id: i, bio: CASE WHEN i % 3 = 0 THEN 'bad ' ELSE 'fine ' END + CAST(i AS STRING)});
+---- ok
+-STATEMENT MATCH (a:U), (b:U) WHERE b.id = a.id % 60 + 1 OR b.id = (a.id + 7) % 60 + 1 CREATE (a)-[:F]->(b);
+---- ok
+-STATEMENT CALL current_setting('semantic_buffer') RETURN *;
+---- 1
+True
+-STATEMENT CALL current_setting('semantic_buffer_size') RETURN *;
+---- 1
+2048
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+# 120 pairs in 60 vectors of two: 8 requests of 16 tuples.
+-STATEMENT MATCH (a:U)-[:F]->(b:U) WHERE llm('mock', 'do {{a.bio}} and {{b.bio}} sound negative {x BOOLEAN}') RETURN count(*);
+---- 1
+80
+-STATEMENT CALL llm_usage() RETURN calls, input_rows, llm_rows;
+---- 1
+8|120|120
+# Two predicates, each with a buffer of its own: the planner puts the second one first, which
+# gets the 120 pairs (8 requests) and lets 40 through to the other (3 requests).
+-STATEMENT MATCH (a:U)-[:F]->(b:U) WHERE llm('mock', 'do {{a.bio}} and {{b.bio}} sound negative {x BOOLEAN}') AND llm('mock', 'is the pair {{a.id}} and {{b.bio}} bad {y BOOLEAN}') RETURN count(*);
+---- 1
+40
+-STATEMENT CALL llm_usage() RETURN calls, input_rows, llm_rows;
+---- 1
+11|160|160
+# A projection, and a model that leaves the last tuple of every request out of its reply: the
+# tuples left out are asked for again (8 more requests), and none is asked for twice by the
+# projection that reads the answers.
+-STATEMENT MATCH (a:U)-[:F]->(b:U) RETURN count(*), sum(llm('mock:drop', 'how long are {{a.bio}} and {{b.bio}} {n INT64}'));
+---- 1
+120|1684
+-STATEMENT CALL llm_usage() RETURN calls, input_rows, llm_rows, failed_rows;
+---- 1
+16|120|120|0
+# The buffer does not break the pipeline: a LIMIT ends it after the tuples it needs.
+-STATEMENT MATCH (a:U)-[:F]->(b:U) RETURN llm('mock', 'how long are {{a.bio}} and {{b.bio}} together {n INT64}') AS n LIMIT 3;
+---- 3
+12
+12
+13
+-STATEMENT CALL llm_usage() RETURN calls, input_rows;
+---- 1
+1|3
+# The buffer asks after semantic_buffer_size tuples and passes them on before it takes more. With
+# a LIMIT above the filter (and the filter's own early stop off), a buffer of 16 tuples asks for
+# 16 pairs, in one request, and the LIMIT ends the pipeline; a buffer of 2048 holds all 120 pairs
+# before the first one reaches the LIMIT.
+-STATEMENT CALL threads=1;
+---- ok
+-STATEMENT CALL semantic_limit=false;
+---- ok
+-STATEMENT CALL semantic_buffer_size=16;
+---- ok
+-STATEMENT MATCH (a:U)-[:F]->(b:U) WHERE llm('mock', 'do {{a.bio}} and {{b.bio}} sound negative {x BOOLEAN}') RETURN a.id, b.id LIMIT 1;
+---- 1
+1|9
+-STATEMENT CALL llm_usage() RETURN calls, llm_rows;
+---- 1
+1|16
+-STATEMENT CALL semantic_buffer_size=0;
+---- error
+Runtime exception: semantic_buffer_size must be at least 1.
+-STATEMENT CALL semantic_buffer_size=2048;
+---- ok
+-STATEMENT MATCH (a:U)-[:F]->(b:U) WHERE llm('mock', 'do {{a.bio}} and {{b.bio}} sound negative {x BOOLEAN}') RETURN a.id, b.id LIMIT 1;
+---- 1
+1|9
+-STATEMENT CALL llm_usage() RETURN calls, llm_rows;
+---- 1
+8|120
+-STATEMENT CALL semantic_limit=true;
+---- ok
+# Without the buffer, the flattened pairs are materialized and read back in vectors.
+-STATEMENT CALL semantic_buffer=false;
+---- ok
+-STATEMENT MATCH (a:U)-[:F]->(b:U) WHERE llm('mock', 'do {{a.bio}} and {{b.bio}} sound negative {x BOOLEAN}') RETURN count(*);
+---- 1
+80
+-STATEMENT CALL llm_usage() RETURN calls, input_rows, llm_rows;
+---- 1
+8|120|120
+# Without batching, one request for the two users of each vector.
+-STATEMENT CALL semantic_batching=false;
+---- ok
+-STATEMENT MATCH (a:U)-[:F]->(b:U) WHERE llm('mock', 'do {{a.bio}} and {{b.bio}} sound negative {x BOOLEAN}') RETURN count(*);
+---- 1
+80
+-STATEMENT CALL llm_usage() RETURN calls, input_rows, llm_rows;
+---- 1
+60|120|120
+
+-CASE LlmAnswerStoreMaintenance
+# The answer store lists its answers per question and clears one question or one model, and
+# llm_compact_answers rewrites the file with the latest answer per input (M5 phase 1).
+-STATEMENT CREATE NODE TABLE Doc(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT UNWIND range(1, 20) AS i CREATE (:Doc {id: i, text: CASE WHEN i % 4 = 0 THEN 'bad ' ELSE 'fine ' END + CAST(i AS STRING)});
+---- ok
+-STATEMENT MATCH (d:Doc) WHERE llm('mock', 'is {{d.text}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+5
+-STATEMENT MATCH (d:Doc) RETURN count(llm('mock:decompose', 'first word of {{d.text}} {w STRING}'));
+---- 1
+20
+-STATEMENT CALL llm_answers() RETURN model, instruction, answers, oldest IS NOT NULL ORDER BY model;
+---- 2
+mock:decompose|first word of `$1.text` `w` -> w STRING|20|True
+mock|is `$1.text` ok `x` -> x BOOL|20|True
+# Nothing to drop: every input was answered once.
+-STATEMENT CALL llm_compact_answers() RETURN removed;
+---- 1
+0
+-STATEMENT CALL llm_clear_answers('mock:decompose') RETURN removed;
+---- 1
+20
+-STATEMENT CALL llm_answers() RETURN model, answers;
+---- 1
+mock|20
+# With a maximum age the answers just written are still used.
+-STATEMENT CALL llm_answer_max_age=3600;
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (d:Doc) WHERE llm('mock', 'is {{d.text}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+5
+-STATEMENT CALL llm_usage() RETURN llm_rows, stored_hits;
+---- 1
+0|20
+-STATEMENT CALL llm_answers() RETURN question;
+---- 1
+8304bc85946ef331
+-STATEMENT CALL llm_clear_answers('8304bc85946ef331') RETURN removed;
+---- 1
+20
+-STATEMENT CALL llm_answers() RETURN count(*);
+---- 1
+0
+
+-CASE LlmRelationshipEndpointsInSeveralTables
+# A relationship's endpoints are written with their label and primary key also when they can be in
+# several node tables (M5 phase 1).
+-STATEMENT CREATE NODE TABLE Person(id INT64 PRIMARY KEY, name STRING);
+---- ok
+-STATEMENT CREATE NODE TABLE Company(code STRING PRIMARY KEY, name STRING);
+---- ok
+-STATEMENT CREATE REL TABLE Knows(FROM Person TO Person, FROM Person TO Company, since INT64);
+---- ok
+-STATEMENT CREATE (:Person {id: 1, name: 'Ann'}), (:Person {id: 2, name: 'Bob'}), (:Company {code: 'ACME', name: 'Acme'});
+---- ok
+-STATEMENT MATCH (a:Person {id: 1}), (b:Person {id: 2}) CREATE (a)-[:Knows {since: 2020}]->(b);
+---- ok
+-STATEMENT MATCH (a:Person {id: 1}), (c:Company {code: 'ACME'}) CREATE (a)-[:Knows {since: 2021}]->(c);
+---- ok
+-STATEMENT MATCH (x)-[e:Knows]->(y) RETURN e.since, llm('mock:echo', 'describe {{e}} {d STRING}') ORDER BY e.since;
+---- 2
+2020|[{"type":"Knows","from":{"label":"Person","id":1},"to":{"label":"Person","id":2},"properties":{"since":2020}}]
+2021|[{"type":"Knows","from":{"label":"Person","id":1},"to":{"label":"Company","code":"ACME"},"properties":{"since":2021}}]
+
+-CASE LlmRelationshipEndpointOptions
+# {{r, INC}} passes a relationship with its endpoints, {{r, EXC}} without them (M5 phase 3).
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE City(name STRING PRIMARY KEY);
+---- ok
+-STATEMENT CREATE NODE TABLE Port(code INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE Link(FROM City TO City, FROM City TO Port, FROM Port TO City, kind STRING);
+---- ok
+-STATEMENT CREATE (:City {name: 'A'}), (:City {name: 'B'}), (:Port {code: 7}), (:Port {code: 8});
+---- ok
+-STATEMENT MATCH (a:City {name: 'A'}), (b:City {name: 'B'}) CREATE (a)-[:Link {kind: 'bad'}]->(b);
+---- ok
+-STATEMENT MATCH (b:City {name: 'B'}), (p:Port {code: 7}) CREATE (b)-[:Link {kind: 'bad'}]->(p);
+---- ok
+-STATEMENT MATCH (p:Port {code: 7}), (a:City {name: 'A'}) CREATE (p)-[:Link {kind: 'fine'}]->(a);
+---- ok
+-STATEMENT MATCH (p:Port {code: 8}), (b:City {name: 'B'}) CREATE (p)-[:Link {kind: 'bad'}]->(b);
+---- ok
+# INC is what {{e}} already gives a single relationship; EXC leaves the endpoints out. The option is
+# not case-sensitive.
+-STATEMENT MATCH (a:City {name: 'B'})-[e:Link]-(b) RETURN llm('mock:echo', 'x {{e}} {y STRING}') = llm('mock:echo', 'x {{e, INC}} {y STRING}'), llm('mock:echo', 'x {{e, exc}} {y STRING}') ORDER BY label(b), b.name;
+---- 3
+True|[{"type":"Link","properties":{"kind":"bad"}}]
+True|[{"type":"Link","properties":{"kind":"bad"}}]
+True|[{"type":"Link","properties":{"kind":"bad"}}]
+-STATEMENT MATCH (x)-[e:Link]->(y) RETURN llm('mock:echo', 'x {{e, INC}} {y STRING}') AS i ORDER BY i;
+---- 4
+[{"type":"Link","from":{"label":"City","name":"A"},"to":{"label":"City","name":"B"},"properties":{"kind":"bad"}}]
+[{"type":"Link","from":{"label":"City","name":"B"},"to":{"label":"Port","code":7},"properties":{"kind":"bad"}}]
+[{"type":"Link","from":{"label":"Port","code":7},"to":{"label":"City","name":"A"},"properties":{"kind":"fine"}}]
+[{"type":"Link","from":{"label":"Port","code":8},"to":{"label":"City","name":"B"},"properties":{"kind":"bad"}}]
+# In a recursive pattern, INC gives the stored source and destination of each scanned edge, the
+# same JSON as for a single relationship, also when the search scans an edge against its direction
+# (from B, the edge from port 8 is scanned backwards).
+-STATEMENT MATCH (a:City)-[r:Link* 1..3 (e, n | WHERE llm('mock:echo', 'x {{e, INC}} {y STRING}') IN ['[{"type":"Link","from":{"label":"City","name":"A"},"to":{"label":"City","name":"B"},"properties":{"kind":"bad"}}]', '[{"type":"Link","from":{"label":"City","name":"B"},"to":{"label":"Port","code":7},"properties":{"kind":"bad"}}]'])]->(b) WHERE a.name = 'A' RETURN label(b), length(r);
+---- 2
+City|1
+Port|2
+-STATEMENT MATCH (a:City)-[r:Link* 1..3 (e, n | WHERE llm('mock:echo', 'x {{e, INC}} {y STRING}') CONTAINS '"from":{"label":"Port","code":8}')]-(b) WHERE a.name = 'B' RETURN label(b), length(r);
+---- 3
+City|2
+Port|1
+Port|3
+-STATEMENT MATCH (a:City)-[r:Link* 1..2 (e, n | WHERE llm('mock:echo', 'x {{e, EXC}} {y STRING}') = '[{"type":"Link","properties":{"kind":"fine"}}]')]-(b) WHERE a.name = 'A' RETURN label(b), length(r);
+---- 2
+City|2
+Port|1
+# The scans cannot read the endpoints, so an INC predicate is judged per search level also without
+# semantic_path_pruning, and in shortest path searches.
+-STATEMENT CALL semantic_path_pruning=false;
+---- ok
+-STATEMENT MATCH (a:City)-[r:Link* 1..3 (e, n | WHERE llm('mock', 'is {{e, INC}} ok {x BOOLEAN}'))]->(b) WHERE a.name = 'A' RETURN label(b), length(r);
+---- 2
+City|1
+Port|2
+-STATEMENT MATCH (a:City)-[r:Link* SHORTEST 1..3 (e, n | WHERE llm('mock', 'is {{e, INC}} ok {x BOOLEAN}'))]->(b) WHERE a.name = 'A' RETURN label(b), length(r);
+---- 2
+City|1
+Port|2
+-STATEMENT CALL semantic_path_pruning=true;
+---- ok
+# Errors.
+-STATEMENT MATCH (a:City) RETURN llm('mock', 'is {{a, INC}} ok {x BOOLEAN}');
+---- error
+Binder exception: llm: {{a,INC}}: INC and EXC apply to a relationship variable, which a is not.
+-STATEMENT MATCH (a)-[e:Link]->(b) RETURN llm('mock', 'is {{e {.kind}, EXC}} ok {x BOOLEAN}');
+---- error
+Binder exception: llm: {{e{.kind},EXC}}: INC and EXC apply to a whole relationship, not to a list of its properties.
+-STATEMENT MATCH (a)-[e:Link]->(b) RETURN llm('mock', 'is {{e, ALL}} ok {x BOOLEAN}');
+---- error
+Binder exception: llm: invalid input placeholder '{{e, ALL}}'. Expected {{variable}}, {{variable.property}}, {{variable {.property, ...}}} or, for a relationship, {{variable, INC}} / {{variable, EXC}}; for an image, {{variable.property, IMAGE}}; in place of a variable, start_node(r), end_node(r) or previous(r).
+-STATEMENT CREATE REL TABLE Ferry(FROM City TO Port, fare INT64);
+---- ok
+-STATEMENT MATCH (a:City)-[r:Link|Ferry* 1..2 (e, n | WHERE llm('mock', 'is {{e, INC}} ok {x BOOLEAN}'))]->(b) RETURN count(*);
+---- error(regex)
+^Binder exception: Cannot evaluate .* in a recursive pattern: a predicate that reads the endpoints of e \(start_node, end_node, or \{\{e, INC\}\}\) must read only e, its endpoints and the properties every relationship table of the pattern has\.$
+
+-CASE LlmPathRelationshipEndpointProperties
+# In a recursive pattern's predicate, start_node(e) and end_node(e) are the stored source and
+# destination of each edge the search scans (G3 step 1), for traditional and semantic predicates.
+# A reply chain 5 -> 4 -> 3 -> 2 -> 1, plus 5 -> 1; an edge passes when both messages have the same
+# topic: 2 -> 1, 4 -> 3 and 5 -> 1.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Msg(id INT64 PRIMARY KEY, topic STRING);
+---- ok
+-STATEMENT CREATE REL TABLE Reply(FROM Msg TO Msg);
+---- ok
+-STATEMENT CREATE (:Msg {id: 1, topic: 'a'}), (:Msg {id: 2, topic: 'a'}), (:Msg {id: 3, topic: 'b'}), (:Msg {id: 4, topic: 'b'}), (:Msg {id: 5, topic: 'a'});
+---- ok
+-STATEMENT MATCH (x:Msg), (y:Msg) WHERE x.id = y.id + 1 OR (x.id = 5 AND y.id = 1) CREATE (x)-[:Reply]->(y);
+---- ok
+-STATEMENT MATCH (x:Msg)-[e:Reply]->(y:Msg) WHERE x.topic = y.topic RETURN x.id, y.id ORDER BY x.id;
+---- 3
+2|1
+4|3
+5|1
+-STATEMENT MATCH (s:Msg)-[r:Reply* 1..4 (e, n | WHERE start_node(e).topic = end_node(e).topic)]->(t:Msg) RETURN s.id, t.id, length(r) ORDER BY s.id;
+---- 3
+2|1|1
+4|3|1
+5|1|1
+# Without the predicate, from 5 the search reaches 4, 3, 2 and 1; reading the source alone keeps
+# the edges leaving a message of topic b.
+-STATEMENT MATCH (s:Msg)-[r:Reply* 1..4 (e, n | WHERE start_node(e).topic = 'b')]->(t:Msg) RETURN s.id, t.id, length(r) ORDER BY s.id, length(r);
+---- 3
+3|2|1
+4|3|1
+4|2|2
+# The endpoints keep the stored direction when the search runs against the arrow (from the right
+# end) or the pattern is undirected (from 1, the only passing edge is 5 -> 1, scanned backwards;
+# the walk 1, 5, 1 has length 2).
+-STATEMENT MATCH (t:Msg)<-[r:Reply* 1..4 (e, n | WHERE start_node(e).topic = end_node(e).topic)]-(s:Msg) WHERE t.id = 1 RETURN s.id, length(r) ORDER BY s.id;
+---- 2
+2|1
+5|1
+-STATEMENT MATCH (a:Msg)-[r:Reply* 1..2 (e, n | WHERE start_node(e).id > end_node(e).id + 1)]-(b:Msg) WHERE a.id = 1 RETURN b.id, length(r) ORDER BY b.id, length(r);
+---- 2
+1|2
+5|1
+# In llm() placeholders: a property, a property list and the whole node.
+-STATEMENT MATCH (s:Msg)-[r:Reply* 1..4 (e, n | WHERE llm('mock:echo', 'same topic? {{start_node(e).topic}} {{end_node(e).topic}} {y STRING}') IN ['["a","a"]', '["b","b"]'])]->(t:Msg) RETURN s.id, t.id ORDER BY s.id;
+---- 3
+2|1
+4|3
+5|1
+-STATEMENT MATCH (s:Msg)-[r:Reply* 1..1 (e, n | WHERE llm('mock:echo', 'x {{ END_NODE( e ) {.topic} }} {y STRING}') = '[{"topic":"b"}]')]->(t:Msg) RETURN s.id, t.id ORDER BY s.id;
+---- 2
+4|3
+5|4
+-STATEMENT MATCH (s:Msg)-[r:Reply* 1..1 (e, n | WHERE llm('mock:echo', 'x {{start_node(e)}} {y STRING}') = '[{"label":"Msg","properties":{"id":3,"topic":"b"}}]')]->(t:Msg) RETURN s.id, t.id;
+---- 1
+3|2
+# Outside a recursive pattern the placeholders give the endpoints of the pattern's relationship.
+-STATEMENT MATCH (x:Msg)-[e:Reply]->(y:Msg) WHERE x.id = 5 RETURN llm('mock:echo', 'x {{start_node(e).id}} {{end_node(e) {.topic}}} {y STRING}') AS i ORDER BY i;
+---- 2
+[5,{"topic":"a"}]
+[5,{"topic":"b"}]
+# A traditional and a semantic predicate on the endpoints together, also without
+# semantic_path_pruning, and in a shortest path search.
+-STATEMENT CALL semantic_path_pruning=false;
+---- ok
+-STATEMENT MATCH (s:Msg)-[r:Reply* 1..4 (e, n | WHERE llm('mock:echo', 'x {{start_node(e).topic}} {y STRING}') = '["a"]' AND end_node(e).id < 4)]->(t:Msg) RETURN s.id, t.id, length(r) ORDER BY s.id, t.id;
+---- 2
+2|1|1
+5|1|1
+-STATEMENT CALL semantic_path_pruning=true;
+---- ok
+-STATEMENT MATCH (s:Msg)-[r:Reply* SHORTEST 1..4 (e, n | WHERE start_node(e).topic = end_node(e).topic OR end_node(e).id = 4)]->(t:Msg) WHERE s.id = 5 RETURN t.id, length(r) ORDER BY t.id;
+---- 3
+1|1
+3|2
+4|1
+# Errors.
+-STATEMENT MATCH (s:Msg)-[r:Reply* 1..2 (e, n | WHERE start_node(e).topic = n.topic)]->(t:Msg) RETURN count(*);
+---- error(regex)
+^Binder exception: Cannot evaluate .* because it depends on both n and e\.$
+
+-CASE LlmPathConsecutiveRelationships
+# previous(r) is the relationship before r on the path, in the pattern's order; a conjunct using it
+# must hold for every pair of consecutive relationships (G3 step 2). Flights A -> B -> C, B -> D,
+# C -> D, D -> A; cities A and C are in country x, B in y, D in z. The condition: a flight does not
+# land in the country the previous flight left from.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE City(name STRING PRIMARY KEY, country STRING);
+---- ok
+-STATEMENT CREATE REL TABLE Flight(FROM City TO City);
+---- ok
+-STATEMENT CREATE (:City {name: 'A', country: 'x'}), (:City {name: 'B', country: 'y'}), (:City {name: 'C', country: 'x'}), (:City {name: 'D', country: 'z'});
+---- ok
+-STATEMENT MATCH (a:City {name: 'A'}), (b:City {name: 'B'}) CREATE (a)-[:Flight]->(b);
+---- ok
+-STATEMENT MATCH (a:City {name: 'B'}), (b:City {name: 'C'}) CREATE (a)-[:Flight]->(b);
+---- ok
+-STATEMENT MATCH (a:City {name: 'B'}), (b:City {name: 'D'}) CREATE (a)-[:Flight]->(b);
+---- ok
+-STATEMENT MATCH (a:City {name: 'C'}), (b:City {name: 'D'}) CREATE (a)-[:Flight]->(b);
+---- ok
+-STATEMENT MATCH (a:City {name: 'D'}), (b:City {name: 'A'}) CREATE (a)-[:Flight]->(b);
+---- ok
+# A -> B -> C lands in x, where A -> B left from: the walk stops there. A -> B -> D -> A passes.
+-STATEMENT MATCH (s:City)-[f:Flight* 1..3 (r, n | WHERE end_node(r).country <> start_node(previous(r)).country)]->(t:City) WHERE s.name = 'A' RETURN t.name, length(f) ORDER BY length(f);
+---- 3
+B|1
+D|2
+A|3
+-STATEMENT MATCH (s:City)-[:Flight]->(a:City)-[:Flight]->(b:City)-[:Flight]->(t:City) WHERE s.name = 'A' AND b.country <> s.country AND t.country <> a.country RETURN t.name;
+---- 1
+A
+# Towards D: with the filter on the right end the search starts from D, and of two consecutive
+# edges it follows the first is r and the second previous(r).
+-STATEMENT MATCH (s:City)-[f:Flight* 1..3 (r, n | WHERE end_node(r).country <> start_node(previous(r)).country)]->(t:City) WHERE t.name = 'D' RETURN s.name, length(f) ORDER BY length(f), s.name;
+---- 5
+B|1
+C|1
+A|2
+B|2
+D|3
+-STATEMENT MATCH (s:City)-[f:Flight* ACYCLIC 1..3 (r, n | WHERE end_node(r).country <> start_node(previous(r)).country)]->(t:City) RETURN s.name, t.name, length(f) ORDER BY s.name, length(f), t.name;
+---- 12
+A|B|1
+A|D|2
+A|A|3
+B|C|1
+B|D|1
+B|A|2
+B|D|2
+B|B|3
+C|D|1
+D|A|1
+D|B|2
+D|D|3
+# In llm(): the same condition as a semantic predicate (mock:echo), and previous(r) with its
+# endpoints ({{previous(r), INC}}).
+-STATEMENT MATCH (s:City)-[f:Flight* 1..3 (r, n | WHERE NOT llm('mock:echo', 'x {{start_node(previous(r)).country}} {{end_node(r).country}} {y STRING}') IN ['["x","x"]', '["y","y"]', '["z","z"]'])]->(t:City) WHERE s.name = 'A' RETURN t.name, length(f) ORDER BY length(f);
+---- 3
+B|1
+D|2
+A|3
+-STATEMENT MATCH (s:City)-[f:Flight* 1..3 (r, n | WHERE llm('mock:echo', 'x {{previous(r), INC}} {y STRING}') CONTAINS '"from":{"label":"City","name":"A"}')]->(t:City) WHERE s.name = 'A' RETURN t.name, length(f) ORDER BY length(f), t.name;
+---- 3
+B|1
+C|2
+D|2
+# Several start nodes: the pairs are judged level by level for all of them together, each once:
+# (A->B, B->C), (A->B, B->D), (B->C, C->D), (B->D, D->A), (C->D, D->A), (D->A, A->B).
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (s:City)-[f:Flight* 1..3 (r, n | WHERE NOT llm('mock:echo', 'all {{start_node(previous(r)).country}} {{end_node(r).country}} {y STRING}') IN ['["x","x"]', '["y","y"]', '["z","z"]'])]->(t:City) RETURN count(*);
+---- 1
+12
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+6
+# Errors.
+-STATEMENT MATCH (s:City)-[f:Flight* 1..3 (r, n | WHERE start_node(previous(r)).country = n.country)]->(t:City) RETURN count(*);
+---- error(regex)
+^Binder exception: Cannot evaluate .* because it depends on both n and previous\(r\)\.$
+-STATEMENT MATCH (s:City)-[f:Flight* SHORTEST 1..3 (r, n | WHERE end_node(r).country <> start_node(previous(r)).country)]->(t:City) RETURN count(*);
+---- error(regex)
+^Binder exception: Cannot evaluate .*: previous\(r\) is supported in variable-length patterns \(WALK, TRAIL, ACYCLIC\), not in shortest path searches\.$
+-STATEMENT MATCH (s:City)-[f:Flight* 1..3 (r, n | WHERE end_node(r).country <> start_node(previous(previous(r))).country)]->(t:City) RETURN count(*);
+---- error(regex)
+^Binder exception: Cannot evaluate .*: a predicate in a recursive pattern sees at most two consecutive relationships, previous\(r\) and r\.$
+-STATEMENT MATCH (a:City)-[e:Flight]->(b:City) RETURN previous(e).country;
+---- error
+Binder exception: previous(e): the argument must be the relationship of a recursive pattern's predicate, as r in [e* 1..3 (r, n | WHERE ...)].
+
+-CASE LlmSemanticTraverse
+# CALL semantic_traverse(graph, sources, model, prompt, ...): a search whose state the model
+# writes at every step (G3 step 3). mock:echo answers {state STRING} with the inputs it was sent.
+# Graph: 1 -> 2 (w 1), 1 -> 3 (w 2), 2 -> 4 (w 3), 3 -> 4 (w 4); kinds a, b, b, c.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE P(id INT64 PRIMARY KEY, kind STRING);
+---- ok
+-STATEMENT CREATE REL TABLE K(FROM P TO P, w INT64);
+---- ok
+-STATEMENT CREATE (:P {id: 1, kind: 'a'}), (:P {id: 2, kind: 'b'}), (:P {id: 3, kind: 'b'}), (:P {id: 4, kind: 'c'});
+---- ok
+-STATEMENT MATCH (x:P {id: 1}), (y:P {id: 2}) CREATE (x)-[:K {w: 1}]->(y);
+---- ok
+-STATEMENT MATCH (x:P {id: 1}), (y:P {id: 3}) CREATE (x)-[:K {w: 2}]->(y);
+---- ok
+-STATEMENT MATCH (x:P {id: 2}), (y:P {id: 4}) CREATE (x)-[:K {w: 3}]->(y);
+---- ok
+-STATEMENT MATCH (x:P {id: 3}), (y:P {id: 4}) CREATE (x)-[:K {w: 4}]->(y);
+---- ok
+-STATEMENT CALL project_graph('G', ['P'], ['K']);
+---- ok
+# The state depends only on the node reached: both paths reach 4 with the same state, merged.
+-STATEMENT CALL semantic_traverse('G', [1], 'mock:echo', 'next is {{node.kind}} {state STRING}') RETURN source.id, node.id, depth, state ORDER BY node.id;
+---- 3
+1|2|1|["b"]
+1|3|1|["b"]
+1|4|2|["c"]
+# A state listed in drop_states ends the branch (case and spacing ignored).
+-STATEMENT CALL semantic_traverse('G', [1], 'mock:echo', 'next is {{node.kind}} {state STRING}', drop_states := ['["C"]']) RETURN node.id, state ORDER BY node.id;
+---- 2
+2|["b"]
+3|["b"]
+# The state of the previous step goes into the next question.
+-STATEMENT CALL semantic_traverse('G', [1], 'mock:echo', 'after {{state}} comes {{node.kind}} {state STRING}', initial_state := 's') RETURN node.id, depth, state ORDER BY node.id;
+---- 3
+2|1|["s","b"]
+3|1|["s","b"]
+4|2|["[\"s\",\"b\"]","c"]
+# Different states at the same node are kept, at most width of them (the first ones).
+-STATEMENT CALL semantic_traverse('G', [1], 'mock:echo', 'via {{rel.w}} {state STRING}') RETURN node.id, state ORDER BY node.id, state;
+---- 4
+2|[1]
+3|[2]
+4|[3]
+4|[4]
+-STATEMENT CALL semantic_traverse('G', [1], 'mock:echo', 'via {{rel.w}} {state STRING}', width := 1) RETURN node.id, state ORDER BY node.id, state;
+---- 3
+2|[1]
+3|[2]
+4|[3]
+# Against the edges, with the endpoints of the edge (stored direction) and the source.
+-STATEMENT CALL semantic_traverse('G', [4], 'mock:echo', 'from {{source.kind}}: {{start_node(rel).id}} {{end_node(rel).id}} {state STRING}', direction := 'bwd', max_depth := 1) RETURN node.id, state ORDER BY node.id;
+---- 2
+2|["c",2,4]
+3|["c",3,4]
+-STATEMENT CALL semantic_traverse('G', [1, 4], 'mock:echo', 'x {{rel, INC}} {state STRING}', direction := 'both', max_depth := 1) RETURN source.id, node.id ORDER BY source.id, node.id;
+---- 4
+1|2
+1|3
+4|2
+4|3
+# Each (state, edge) is asked once: three different questions for the first query's four steps.
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT CALL semantic_traverse('G', [1], 'mock:echo', 'then {{node.kind}} {state STRING}') RETURN count(*);
+---- 1
+3
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+4
+# Errors.
+-STATEMENT CALL semantic_traverse('G', [1], 'mock', 'is {{node.kind}} {ok BOOLEAN}') RETURN *;
+---- error
+Binder exception: semantic_traverse: the prompt must have the output {state STRING}, the new state (and may have {keep BOOLEAN}).
+-STATEMENT CALL semantic_traverse('G', [1], 'mock', 'is {{rel}} {state STRING}') RETURN *;
+---- error
+Binder exception: semantic_traverse: pass the edge as {{rel, INC}} (with its endpoints) or {{rel, EXC}}, or its properties.
+-STATEMENT CALL semantic_traverse('G', [1], 'mock', 'is {{node}} {state STRING}', depth := 2) RETURN *;
+---- error
+Binder exception: semantic_traverse: unknown optional parameter depth.
+-STATEMENT CALL semantic_traverse('G', [9], 'mock', 'is {{node}} {state STRING}') RETURN *;
+---- error
+Runtime exception: semantic_traverse: no P node has the primary key 9.
+
+-CASE LlmPathState
+# (r, n | STATE s = <update> INITIAL <value> WHERE <conditions on s>): a state the update writes at
+# every relationship of a path, from the left node of the pattern to the right (G3 step 4).
+# Graph: 1 -> 2 (w 1), 1 -> 3 (w 2), 2 -> 4 (w 3), 3 -> 4 (w 4), 4 -> 1 (w 5), 4 -> 5 (w 6);
+# kinds a, b, b, c, d.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE P(id INT64 PRIMARY KEY, kind STRING);
+---- ok
+-STATEMENT CREATE REL TABLE K(FROM P TO P, w INT64);
+---- ok
+-STATEMENT CREATE (:P {id: 1, kind: 'a'}), (:P {id: 2, kind: 'b'}), (:P {id: 3, kind: 'b'}), (:P {id: 4, kind: 'c'}), (:P {id: 5, kind: 'd'});
+---- ok
+-STATEMENT MATCH (x:P {id: 1}), (y:P {id: 2}) CREATE (x)-[:K {w: 1}]->(y);
+---- ok
+-STATEMENT MATCH (x:P {id: 1}), (y:P {id: 3}) CREATE (x)-[:K {w: 2}]->(y);
+---- ok
+-STATEMENT MATCH (x:P {id: 2}), (y:P {id: 4}) CREATE (x)-[:K {w: 3}]->(y);
+---- ok
+-STATEMENT MATCH (x:P {id: 3}), (y:P {id: 4}) CREATE (x)-[:K {w: 4}]->(y);
+---- ok
+-STATEMENT MATCH (x:P {id: 4}), (y:P {id: 1}) CREATE (x)-[:K {w: 5}]->(y);
+---- ok
+-STATEMENT MATCH (x:P {id: 4}), (y:P {id: 5}) CREATE (x)-[:K {w: 6}]->(y);
+---- ok
+# A state does not change which paths the pattern has: with a constant state, the same paths as
+# without one, for every path semantic.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..6]->(t:P) RETURN length(r) AS len, count(*) ORDER BY len;
+---- 6
+1|2
+2|2
+3|4
+4|4
+5|4
+6|8
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..6 (e, n | STATE st = 'x')]->(t:P) RETURN length(r) AS len, count(*) ORDER BY len;
+---- 6
+1|2
+2|2
+3|4
+4|4
+5|4
+6|8
+-STATEMENT MATCH (s:P)-[r:K* TRAIL 1..6]-(t:P) RETURN length(r) AS len, count(*) ORDER BY len;
+---- 6
+1|12
+2|22
+3|32
+4|36
+5|24
+6|12
+-STATEMENT MATCH (s:P)-[r:K* TRAIL 1..6 (e, n | STATE st = 'x')]-(t:P) RETURN length(r) AS len, count(*) ORDER BY len;
+---- 6
+1|12
+2|22
+3|32
+4|36
+5|24
+6|12
+-STATEMENT MATCH (s:P)-[r:K* ACYCLIC 1..6]-(t:P) RETURN length(r) AS len, count(*) ORDER BY len;
+---- 6
+1|12
+2|34
+3|88
+4|134
+5|92
+6|8
+-STATEMENT MATCH (s:P)-[r:K* ACYCLIC 1..6 (e, n | STATE st = 'x')]-(t:P) RETURN length(r) AS len, count(*) ORDER BY len;
+---- 6
+1|12
+2|34
+3|88
+4|134
+5|92
+6|8
+# The state accumulates along the path; s outside the pattern is the state at the end of the path.
+-STATEMENT MATCH p = (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = st + n.kind INITIAL '>')]->(t:P) RETURN t.id, st, properties(nodes(p), 'id'), properties(rels(p), 'w') ORDER BY length(r), t.id, properties(rels(p), 'w')[1];
+---- 8
+2|>b|[1,2]|[1]
+3|>b|[1,3]|[2]
+4|>bc|[1,2,4]|[1,3]
+4|>bc|[1,3,4]|[2,4]
+1|>bca|[1,2,4,1]|[1,3,5]
+1|>bca|[1,3,4,1]|[2,4,5]
+5|>bcd|[1,2,4,5]|[1,3,6]
+5|>bcd|[1,3,4,5]|[2,4,6]
+# The update sees the state before the relationship, the relationship (its properties and stored
+# endpoints) and the node it reaches.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..2 (e, n | STATE st = llm('mock:echo', '{{st}} then {{e.w}} from {{start_node(e).id}} to {{n.kind}} {state STRING}') INITIAL 'S')]->(t:P) RETURN t.id, length(r), st ORDER BY length(r), t.id, st;
+---- 4
+2|1|["S",1,1,"b"]
+3|1|["S",2,1,"b"]
+4|2|["[\"S\",1,1,\"b\"]",3,2,"c"]
+4|2|["[\"S\",2,1,\"b\"]",4,3,"c"]
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..2 (e, n | STATE st = llm('mock:echo', '{{st}} {{e, EXC}} {state STRING}') INITIAL '')]->(t:P {id: 4}) RETURN st ORDER BY st;
+---- 2
+["[\"\",{\"type\":\"K\",\"properties\":{\"w\":1}}]",{"type":"K","properties":{"w":3}}]
+["[\"\",{\"type\":\"K\",\"properties\":{\"w\":2}}]",{"type":"K","properties":{"w":4}}]
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..2 (e, n | STATE st = llm('mock:echo', '{{n}} {{e, INC}} {state STRING}'))]->(t:P {id: 2}) RETURN st;
+---- 1
+[{"label":"P","properties":{"id":2,"kind":"b"}},{"type":"K","from":{"label":"P","id":1},"to":{"label":"P","id":2},"properties":{"w":1}}]
+# A conjunct on the state ends a path whose new state fails it: the path is not returned and
+# not extended. Other conjuncts are conditions on nodes and relationships as usual.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..4 (e, n | STATE st = st + n.kind INITIAL '' WHERE st <> 'bc')]->(t:P) RETURN t.id, st ORDER BY t.id;
+---- 2
+2|b
+3|b
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..4 (e, n | STATE st = st + n.kind INITIAL '' WHERE NOT st STARTS WITH 'bca' AND e.w <> 2)]->(t:P) RETURN t.id, st ORDER BY t.id;
+---- 3
+2|b
+4|bc
+5|bcd
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = st + n.kind INITIAL '' WHERE n.id <> 2 AND llm('mock', 'is {{n.kind}} {negative BOOLEAN}') IS NOT NULL)]->(t:P) RETURN t.id, st ORDER BY st, t.id;
+---- 5
+2|b
+3|b
+4|bc
+1|bca
+5|bcd
+# The initial state must pass the conditions too.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 0..2 (e, n | STATE st = st + n.kind INITIAL 'no' WHERE NOT st STARTS WITH 'no')]->(t:P) RETURN count(*);
+---- 1
+0
+# With a lower bound of 0 the source is returned with the initial state.
+-STATEMENT MATCH (s:P {id: 4})-[r:K* 0..1 (e, n | STATE st = st + n.kind INITIAL 'i')]->(t:P) RETURN t.id, length(r), st ORDER BY t.id;
+---- 3
+1|1|ia
+4|0|i
+5|1|id
+# The state runs from the left node of the pattern, whatever the arrow.
+-STATEMENT MATCH (t:P {id: 5})<-[r:K* 1..2 (e, n | STATE st = st + n.kind INITIAL '')]-(s:P) RETURN s.id, st ORDER BY s.id;
+---- 3
+2|cb
+3|cb
+4|c
+# Conditions outside the pattern: on the state, and on the end node (judged for the nodes reached).
+-STATEMENT MATCH (s:P)-[r:K* 2..2 (e, n | STATE st = st + n.kind INITIAL '')]->(t:P) WHERE st ENDS WITH 'a' RETURN s.id, t.id, st ORDER BY s.id;
+---- 2
+2|1|ca
+3|1|ca
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = st + n.kind INITIAL '')]->(t:P) WHERE llm('mock:echo', '{{t.kind}} {s STRING}') = '["c"]' RETURN t.id, st ORDER BY st;
+---- 2
+4|bc
+4|bc
+# Two patterns, each with its state.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..2 (e, n | STATE st = st + n.kind INITIAL '')]->(t:P)-[r2:K* 1..1 (e, n | STATE st2 = st2 + n.kind INITIAL '')]->(u:P) RETURN t.id, u.id, st, st2 ORDER BY t.id, u.id;
+---- 6
+2|4|b|c
+3|4|b|c
+4|1|bc|a
+4|1|bc|a
+4|5|bc|d
+4|5|bc|d
+# The update is asked once per (state before, relationship, node reached): at the third step the
+# two paths through 4 have the same state, so its two relationships are asked once each.
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = llm('mock:echo', 'now {{n.kind}} {state STRING}') INITIAL '')]->(t:P) RETURN count(*);
+---- 1
+8
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+6
+# With a LIMIT the sources are searched in groups, so few sources may be enough: the two steps
+# of the first source instead of all 24 steps.
+-STATEMENT MATCH (s:P)-[r:K* 1..3 (e, n | STATE st = llm('mock:echo', 'limit {{st}} {{e.w}} {state STRING}') INITIAL '')]->(t:P) RETURN s.id, st LIMIT 2;
+---- 2
+1|["",1]
+1|["",2]
+-STATEMENT CALL llm_usage() RETURN input_rows;
+---- 1
+2
+-STATEMENT EXPLAIN MATCH (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = st + n.kind INITIAL '' WHERE st <> 'bc')]->(t:P) RETURN st;
+---- ok
+# The state has the type of the update, here INT64, DOUBLE and BOOL: the conditions and the
+# result compare and compute with it. INITIAL is cast to that type.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = st + e.w INITIAL 0 WHERE st < 7)]->(t:P) RETURN t.id, st, st * 10 ORDER BY st;
+---- 4
+2|1|10
+3|2|20
+4|4|40
+4|6|60
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..2 (e, n | STATE st = st + e.w * 0.5 INITIAL 0)]->(t:P) RETURN t.id, st ORDER BY st;
+---- 4
+2|0.500000
+3|1.000000
+4|2.000000
+4|3.000000
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = st OR n.kind = 'c' INITIAL false WHERE NOT st)]->(t:P) RETURN t.id, st ORDER BY t.id;
+---- 2
+2|False
+3|False
+# llm() with one output {state INT64} makes an INT64 state, and INITIAL '10' becomes 10. mock
+# answers an INT64 with the length of its inputs: '10 b' gives 4, then '4 c' gives 3.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..2 (e, n | STATE st = llm('mock', 'after {{st}} comes {{n.kind}} {state INT64}') INITIAL '10' WHERE st > 3)]->(t:P) RETURN t.id, length(r), st, st + 1 ORDER BY t.id;
+---- 2
+2|1|4|5
+3|1|4|5
+# state and initial are not reserved words.
+-STATEMENT MATCH (state:P {id: 1})-[:K]->(initial:P) RETURN state.id, initial.id ORDER BY initial.id;
+---- 2
+1|2
+1|3
+# Errors.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* SHORTEST 1..3 (e, n | STATE st = st + n.kind)]->(t:P) RETURN st;
+---- error
+Binder exception: Cannot use STATE st in r: a state is supported in variable-length patterns (WALK, TRAIL, ACYCLIC), not in shortest path searches.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = 1)]->(t:P) RETURN st;
+---- error
+Binder exception: Cannot use STATE st without INITIAL: st is INT64, and only a STRING state starts as '' by default.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = llm('mock', '{{n.kind}} {state INT64}') INITIAL 'x')]->(t:P) RETURN st;
+---- error
+Binder exception: Cannot use x as the initial state of st: st is INT64, the type of its expression, and x cannot be cast to it.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = [st] INITIAL '')]->(t:P) RETURN st;
+---- error
+Binder exception: Cannot use LIST_CREATION(st) as the state st: it is STRING[][][] when st is STRING[][], so st has no fixed type.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = st + n.kind WHERE st <> n.kind)]->(t:P) RETURN st;
+---- error
+Binder exception: Cannot evaluate NOT_EQUALS(st,n.kind): a condition on the state st can read only st. Write conditions on n and e as separate conjuncts.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = st + n.kind WHERE previous(e).w < e.w)]->(t:P) RETURN st;
+---- error
+Binder exception: Cannot use previous(e) together with STATE st: the state can carry what a step needs from the previous relationship.
+-STATEMENT MATCH (s:P {id: 1})-[r:K* 1..3 (e, n | STATE st = st + n.kind INITIAL s.kind)]->(t:P) RETURN st;
+---- error
+Binder exception: Variable s is not in scope.
+-STATEMENT MATCH (st:P {id: 1})-[r:K* 1..3 (e, n | STATE st = st + n.kind)]->(t:P) RETURN st;
+---- error
+Binder exception: Variable st already exists.
+
+-CASE LlmGraphAwareBatching
+# G4: llm_batch_order orders the rows before they are cut into batches, llm_shared_context lists
+# values several rows of a batch share once, llm_batch_tokens bounds a batch's estimated tokens.
+# Six reviews of two movies with long plots, arriving alternately; batches of 2. mock:echo checks
+# that every row still gets its own answer; request_chars counts what the requests carry.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE Movie(id INT64 PRIMARY KEY, plot STRING);
+---- ok
+-STATEMENT CREATE NODE TABLE Review(id INT64 PRIMARY KEY, text STRING);
+---- ok
+-STATEMENT CREATE REL TABLE REVIEWS(FROM Review TO Movie);
+---- ok
+-STATEMENT CREATE (:Movie {id: 1, plot: 'A private detective in Los Angeles is hired to find a missing heiress and is drawn into a web of blackmail, gambling debts and murder among the very rich.'}), (:Movie {id: 2, plot: 'A fishing boat is caught at sea in the worst storm of the century, and its crew must decide whether to turn back or to push on through the waves.'});
+---- ok
+-STATEMENT UNWIND range(1, 6) AS i CREATE (:Review {id: i, text: 'review ' + cast(i AS STRING)});
+---- ok
+-STATEMENT MATCH (r:Review), (m:Movie) WHERE m.id = 2 - r.id % 2 CREATE (r)-[:REVIEWS]->(m);
+---- ok
+-STATEMENT CALL llm_batch_size=2;
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie) RETURN count(*), sum(CASE WHEN llm('mock:echo', 'a {{m.plot}} {{r.text}} {y STRING}') = '["' + m.plot + '","' + r.text + '"]' THEN 1 ELSE 0 END);
+---- 1
+6|6
+-STATEMENT CALL llm_usage() RETURN calls, request_chars;
+---- 1
+3|1167
+# In arrival order each batch has one review of each movie: nothing to share.
+-STATEMENT CALL llm_shared_context=true;
+---- ok
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie) RETURN count(*), sum(CASE WHEN llm('mock:echo', 'b {{m.plot}} {{r.text}} {y STRING}') = '["' + m.plot + '","' + r.text + '"]' THEN 1 ELSE 0 END);
+---- 1
+6|6
+-STATEMENT CALL llm_usage() RETURN calls, request_chars;
+---- 1
+3|1167
+# Sorted or clustered, two of the three batches hold reviews of one movie and list its plot once.
+-STATEMENT CALL llm_batch_order='sort';
+---- ok
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie) RETURN count(*), sum(CASE WHEN llm('mock:echo', 'c {{m.plot}} {{r.text}} {y STRING}') = '["' + m.plot + '","' + r.text + '"]' THEN 1 ELSE 0 END);
+---- 1
+6|6
+-STATEMENT CALL llm_usage() RETURN calls, request_chars;
+---- 1
+3|1078
+-STATEMENT CALL llm_batch_order='cluster';
+---- ok
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie) RETURN count(*), sum(CASE WHEN llm('mock:echo', 'd {{m.plot}} {{r.text}} {y STRING}') = '["' + m.plot + '","' + r.text + '"]' THEN 1 ELSE 0 END);
+---- 1
+6|6
+-STATEMENT CALL llm_usage() RETURN calls, request_chars;
+---- 1
+3|1078
+# A token budget instead of the row limit: with the plots counted once, all six rows fit in one
+# request; without shared context they take three.
+-STATEMENT CALL llm_batch_size=16;
+---- ok
+-STATEMENT CALL llm_batch_tokens=100;
+---- ok
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie) RETURN count(llm('mock', 'e {{m.plot}} {{r.text}} {y BOOLEAN}'));
+---- 1
+6
+-STATEMENT CALL llm_usage() RETURN calls, request_chars;
+---- 1
+1|679
+-STATEMENT CALL llm_shared_context=false;
+---- ok
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie) RETURN count(llm('mock', 'f {{m.plot}} {{r.text}} {y BOOLEAN}'));
+---- 1
+6
+-STATEMENT CALL llm_usage() RETURN calls, request_chars;
+---- 1
+3|1167
+# Rows a reply leaves out are retried with shared context too (mock:drop).
+-STATEMENT CALL llm_batch_tokens=0;
+---- ok
+-STATEMENT CALL llm_shared_context=true;
+---- ok
+-STATEMENT CALL llm_batch_size=3;
+---- ok
+-STATEMENT MATCH (r:Review)-[:REVIEWS]->(m:Movie) RETURN count(*), sum(CASE WHEN llm('mock:drop', 'g {{m.plot}} {{r.text}} {y STRING}') IS NOT NULL THEN 1 ELSE 0 END);
+---- 1
+6|6
+-STATEMENT CALL llm_batch_order='random';
+---- error
+Runtime exception: llm_batch_order must be 'arrival', 'sort' or 'cluster'.
+
+-CASE LlmSubgraphInputs
+# subgraph(nodes, rels) and subgraph(paths) pass a set of nodes and the relationships among them as
+# one input (G1): nodes and relationships deduplicated and sorted by internal id, only the
+# relationships whose endpoints are among the nodes, each node with a local reference ("n0", ...)
+# that the relationships' "from" and "to" use.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE P(id INT64 PRIMARY KEY, name STRING);
+---- ok
+-STATEMENT CREATE NODE TABLE City(name STRING PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE Knows(FROM P TO P, since INT64);
+---- ok
+-STATEMENT CREATE REL TABLE LivesIn(FROM P TO City);
+---- ok
+-STATEMENT CREATE (:P {id: 1, name: 'Ann'}), (:P {id: 2, name: 'Bob'}), (:P {id: 3, name: 'Cat'}), (:P {id: 4, name: 'Dan'}), (:City {name: 'Oslo'});
+---- ok
+-STATEMENT UNWIND [[1, 2, 2020], [2, 3, 2021], [3, 4, 2022], [1, 3, 2023]] AS x MATCH (a:P), (b:P) WHERE a.id = x[1] AND b.id = x[2] CREATE (a)-[:Knows {since: x[3]}]->(b);
+---- ok
+-STATEMENT MATCH (a:P), (c:City) WHERE a.id IN [1, 2] CREATE (a)-[:LivesIn]->(c);
+---- ok
+# Ann's friends (Bob, Cat) and the friendship between them.
+-STATEMENT MATCH (a:P)-[:Knows]-(f:P) WHERE a.id = 1
+           WITH a, collect(f) AS fs, collect(id(f)) AS ids
+           OPTIONAL MATCH (x:P)-[k:Knows]->(y:P) WHERE id(x) IN ids AND id(y) IN ids
+           WITH a, fs, collect(k) AS ks WITH subgraph(fs, ks) AS g
+           RETURN llm('mock:echo', 'describe {{g}} {s STRING}');
+---- 1
+[{"nodes":[{"ref":"n0","label":"P","id":2,"name":"Bob"},{"ref":"n1","label":"P","id":3,"name":"Cat"}],"edges":{"Knows":[["n0","n1",{"since":2021}]]}}]
+# The same subgraph from all Knows relationships (those with an endpoint other than Bob or Cat are
+# dropped), duplicated lists and nodes collected in the reverse order.
+-STATEMENT MATCH (x:P)-[k:Knows]->(:P) WITH collect(k) AS ks
+           MATCH (f:P) WHERE f.id IN [2, 3] WITH ks, f ORDER BY f.id DESC LIMIT 10
+           WITH ks, collect(f) AS fs WITH subgraph(fs + fs, ks + ks) AS g
+           RETURN llm('mock:echo', 'describe {{g}} {s STRING}');
+---- 1
+[{"nodes":[{"ref":"n0","label":"P","id":2,"name":"Bob"},{"ref":"n1","label":"P","id":3,"name":"Cat"}],"edges":{"Knows":[["n0","n1",{"since":2021}]]}}]
+# Dan has one friend, so the OPTIONAL MATCH finds no relationship and collect(k) is NULL: no edges.
+-STATEMENT MATCH (a:P)-[:Knows]-(f:P) WHERE a.id = 4
+           WITH a, collect(f) AS fs, collect(id(f)) AS ids
+           OPTIONAL MATCH (x:P)-[k:Knows]->(y:P) WHERE id(x) IN ids AND id(y) IN ids
+           WITH a, fs, collect(k) AS ks WITH subgraph(fs, ks) AS g
+           RETURN llm('mock:echo', 'describe {{g}} {s STRING}');
+---- 1
+[{"nodes":[{"ref":"n0","label":"P","id":3,"name":"Cat"}],"edges":{}}]
+# {{g {.name}}} keeps only the listed properties of the nodes and relationships.
+-STATEMENT MATCH (x:P)-[k:Knows]->(:P) WITH collect(k) AS ks MATCH (f:P) WHERE f.id IN [2, 3]
+           WITH ks, collect(f) AS fs WITH subgraph(fs, ks) AS g
+           RETURN llm('mock:echo', 'describe {{g {.name}}} {s STRING}');
+---- 1
+[{"nodes":[{"ref":"n0","label":"P","name":"Bob"},{"ref":"n1","label":"P","name":"Cat"}],"edges":{"Knows":[["n0","n1"]]}}]
+# Label.property keeps a property only for the nodes or relationships of that label (2026-12-06).
+-STATEMENT MATCH p = (:P)-[:LivesIn]->(:City) WITH collect(p) AS ps WITH subgraph(ps) AS g
+           RETURN llm('mock:echo', 'describe {{g {.City.name}}} {s STRING}');
+---- 1
+[{"nodes":[{"ref":"n0","label":"P"},{"ref":"n1","label":"P"},{"ref":"n2","label":"City","name":"Oslo"}],"edges":{"LivesIn":[["n0","n2"],["n1","n2"]]}}]
+-STATEMENT MATCH (x:P)-[k:Knows]->(:P) WITH collect(k) AS ks MATCH (f:P) WHERE f.id IN [2, 3]
+           WITH ks, collect(f) AS fs WITH subgraph(fs, ks) AS g
+           RETURN llm('mock:echo', 'describe {{g {.name, .Knows.since}}} {s STRING}');
+---- 1
+[{"nodes":[{"ref":"n0","label":"P","name":"Bob"},{"ref":"n1","label":"P","name":"Cat"}],"edges":{"Knows":[["n0","n1",{"since":2021}]]}}]
+-STATEMENT MATCH (f:P) WHERE f.id = 2 RETURN llm('mock:echo', 'describe {{f {.P.name}}} {s STRING}');
+---- error
+Binder exception: llm: {{f{.P.name}}}: a property qualified by a label, such as .P.name, applies to a subgraph, which f is not.
+# The union of paths, with nodes of two tables.
+-STATEMENT MATCH p = (:P)-[:LivesIn]->(:City) WITH collect(p) AS ps WITH subgraph(ps) AS g
+           RETURN llm('mock:echo', 'describe {{g}} {s STRING}');
+---- 1
+[{"nodes":[{"ref":"n0","label":"P","id":1,"name":"Ann"},{"ref":"n1","label":"P","id":2,"name":"Bob"},{"ref":"n2","label":"City","name":"Oslo"}],"edges":{"LivesIn":[["n0","n2"],["n1","n2"]]}}]
+# The value itself.
+-STATEMENT MATCH (f:P) WHERE f.id IN [2, 3] WITH collect(f) AS fs MATCH (x:P)-[k:Knows]->(:P)
+           WITH fs, collect(k) AS ks RETURN subgraph(fs, ks);
+---- 1
+{__llm_subgraph_nodes: [{_ID: 0:1, _LABEL: P, id: 2, name: Bob},{_ID: 0:2, _LABEL: P, id: 3, name: Cat}], __llm_subgraph_rels: [(0:1)-{_LABEL: Knows, _ID: 2:2, since: 2021}->(0:2)]}
+# No nodes: the subgraph is NULL and is not sent to the model.
+-STATEMENT OPTIONAL MATCH (z:P)-[k:Knows]->(:P) WHERE z.id = 99 WITH collect(z) AS zs, collect(k) AS ks
+           WITH subgraph(zs, ks) AS g RETURN g IS NULL, llm('mock:echo', 'describe {{g}} {s STRING}') IS NULL;
+---- 1
+True|True
+# Two rows with the same subgraph send one input.
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT UNWIND [1, 2] AS i MATCH (f:P) WHERE f.id IN [2, 3] WITH i, collect(f) AS fs
+           MATCH (x:P)-[k:Knows]->(:P) WITH i, fs, collect(k) AS ks WITH i, subgraph(fs, ks) AS g
+           RETURN i, llm('mock', 'is {{g}} bad {x BOOLEAN}') ORDER BY i;
+---- 2
+1|False
+2|False
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows;
+---- 1
+2|1
+# llm_agg over paths.
+-STATEMENT MATCH p = (a:P)-[:LivesIn]->(:City) RETURN a.name, llm_agg(p, 'mock:echo', 'summarize {s STRING}') ORDER BY a.name;
+---- 2
+Ann|{"values":[[{"label":"P","properties":{"id":1,"name":"Ann"}},{"type":"LivesIn","direction":"forward","properties":{}},{"label":"City","properties":{"name":"Oslo"}}]]}
+Bob|{"values":[[{"label":"P","properties":{"id":2,"name":"Bob"}},{"type":"LivesIn","direction":"forward","properties":{}},{"label":"City","properties":{"name":"Oslo"}}]]}
+# llm_agg over subgraphs built from collected paths (needs the nested-aggregation fix in the binder).
+-STATEMENT MATCH p = (a:P)-[:Knows]->(:P) WITH a, collect(p) AS ps WITH a.id % 2 AS odd, subgraph(ps) AS g RETURN odd, llm_agg(g, 'mock:echo', 'summarize {s STRING}') ORDER BY odd;
+---- 2
+0|{"values":[{"nodes":[{"ref":"n0","label":"P","id":2,"name":"Bob"},{"ref":"n1","label":"P","id":3,"name":"Cat"}],"edges":{"Knows":[["n0","n1",{"since":2021}]]}}]}
+1|{"values":[{"nodes":[{"ref":"n0","label":"P","id":1,"name":"Ann"},{"ref":"n1","label":"P","id":2,"name":"Bob"},{"ref":"n2","label":"P","id":3,"name":"Cat"}],"edges":{"Knows":[["n0","n1",{"since":2020}],["n0","n2",{"since":2023}]]}},{"nodes":[{"ref":"n0","label":"P","id":3,"name":"Cat"},{"ref":"n1","label":"P","id":4,"name":"Dan"}],"edges":{"Knows":[["n0","n1",{"since":2022}]]}}]}
+-STATEMENT RETURN subgraph([1, 2], [3]);
+---- error
+Binder exception: subgraph: the first argument must be a list of nodes, not INT64[].
+-STATEMENT RETURN subgraph([1]);
+---- error
+Binder exception: subgraph: the argument must be a list of paths, or a list of nodes and a list of relationships, not INT64[].
+
+-CASE LlmGraphAggregates
+# Graph semantic aggregates: one model answer per group about the graph the group's rows make up.
+# llm_sg_agg(node, rel, ...) sends the subgraph of the group: its distinct nodes and the distinct
+# relationships whose two endpoints are among them, sorted by internal id. llm_path_agg(path, ...)
+# sends the paths of the group merged into one graph: a node or relationship several paths share
+# is listed once, in the order in which the paths visit them. Both write the graph more compactly
+# than {{g}} writes a subgraph() value: the properties next to the node's ref and label, and the
+# relationships by type as [from, to] pairs, followed by their properties if there are any to
+# send. 'mock' answers a STRING output with the size of the graph, 'mock:echo' with the input as
+# the model gets it.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE P(id INT64 PRIMARY KEY, name STRING);
+---- ok
+-STATEMENT CREATE REL TABLE Knows(FROM P TO P, since INT64);
+---- ok
+-STATEMENT CREATE NODE TABLE Msg(id INT64 PRIMARY KEY, author STRING, content STRING);
+---- ok
+-STATEMENT CREATE REL TABLE Reply(FROM Msg TO Msg);
+---- ok
+-STATEMENT CREATE (:P {id: 1, name: 'Ann'}), (:P {id: 2, name: 'Bob'}), (:P {id: 3, name: 'Cat'}), (:P {id: 4, name: 'Dan'});
+---- ok
+-STATEMENT UNWIND [[1, 2, 2020], [2, 3, 2021], [3, 4, 2022], [1, 3, 2023]] AS x MATCH (a:P), (b:P) WHERE a.id = x[1] AND b.id = x[2] CREATE (a)-[:Knows {since: x[3]}]->(b);
+---- ok
+# A thread: message 1 is the post; 2 and 4 reply to it, 3 replies to 2, 5 to 4 and 6 to 5.
+-STATEMENT CREATE (:Msg {id: 1, author: 'Ann', content: 'Which city should I visit'}),
+                  (:Msg {id: 2, author: 'Bob', content: 'Oslo is great'}),
+                  (:Msg {id: 3, author: 'Cat', content: 'Too cold in winter'}),
+                  (:Msg {id: 4, author: 'Dan', content: 'Try Rome'}),
+                  (:Msg {id: 5, author: 'Bob', content: 'Rome is crowded'}),
+                  (:Msg {id: 6, author: 'Ann', content: 'Go in spring'});
+---- ok
+-STATEMENT UNWIND [[2, 1], [3, 2], [4, 1], [5, 4], [6, 5]] AS x MATCH (a:Msg), (b:Msg) WHERE a.id = x[1] AND b.id = x[2] CREATE (a)-[:Reply]->(b);
+---- ok
+
+# llm_sg_agg. The sources of Knows are Ann, Bob and Cat; the relationship to Dan is dropped.
+-STATEMENT MATCH (a:P)-[k:Knows]->(:P) RETURN llm_sg_agg(a, k, 'mock:echo', 'describe {s STRING}');
+---- 1
+{"graph":{"nodes":[{"ref":"n0","label":"P","id":1,"name":"Ann"},{"ref":"n1","label":"P","id":2,"name":"Bob"},{"ref":"n2","label":"P","id":3,"name":"Cat"}],"edges":{"Knows":[["n0","n1",{"since":2020}],["n0","n2",{"since":2023}],["n1","n2",{"since":2021}]]}}}
+# The last argument lists the only properties to send.
+-STATEMENT MATCH (a:P)-[k:Knows]->(:P) RETURN llm_sg_agg(a, k, 'mock:echo', 'describe {s STRING}', ['name']);
+---- 1
+{"graph":{"nodes":[{"ref":"n0","label":"P","name":"Ann"},{"ref":"n1","label":"P","name":"Bob"},{"ref":"n2","label":"P","name":"Cat"}],"edges":{"Knows":[["n0","n1"],["n0","n2"],["n1","n2"]]}}}
+# An undirected pattern matches every relationship twice; it is sent once.
+-STATEMENT MATCH (a:P)-[k:Knows]-(:P) RETURN llm_sg_agg(a, k, 'mock', 'describe {s STRING}');
+---- 1
+4 nodes, 4 edges
+# One subgraph per group. The neighbours of Bob and Dan are Ann and Cat, and no matched
+# relationship has both of them as endpoints; the neighbours of Ann and Cat are everyone.
+-STATEMENT MATCH (a:P)-[k:Knows]-(b:P) RETURN a.id % 2 AS odd, llm_sg_agg(b, k, 'mock', 'describe {s STRING}') ORDER BY odd;
+---- 2
+0|2 nodes, 0 edges
+1|4 nodes, 4 edges
+# Nodes only.
+-STATEMENT MATCH (a:P) RETURN llm_sg_agg(a, 'mock:echo', 'describe {s STRING}', ['name']);
+---- 1
+{"graph":{"nodes":[{"ref":"n0","label":"P","name":"Ann"},{"ref":"n1","label":"P","name":"Bob"},{"ref":"n2","label":"P","name":"Cat"},{"ref":"n3","label":"P","name":"Dan"}],"edges":{}}}
+# A node without a relationship (OPTIONAL MATCH) is still a node of the subgraph; no node, no call.
+-STATEMENT MATCH (a:P) WHERE a.id = 4 OPTIONAL MATCH (a)-[k:Knows]->(:P) RETURN llm_sg_agg(a, k, 'mock', 'describe {s STRING}');
+---- 1
+1 nodes, 0 edges
+-STATEMENT OPTIONAL MATCH (z:P) WHERE z.id = 99 RETURN llm_sg_agg(z, 'mock', 'describe {s STRING}') IS NULL;
+---- 1
+True
+
+# llm_path_agg. The five reply chains under the post share their first messages; merged, the
+# thread is six messages and five replies, in depth-first order from the post.
+-STATEMENT MATCH p = (post:Msg)<-[:Reply*1..3]-(:Msg) WHERE post.id = 1 RETURN llm_path_agg(p, 'mock:echo', 'summarize the thread {s STRING}', ['content']);
+---- 1
+{"paths":{"nodes":[{"ref":"n0","label":"Msg","content":"Which city should I visit"},{"ref":"n1","label":"Msg","content":"Oslo is great"},{"ref":"n2","label":"Msg","content":"Too cold in winter"},{"ref":"n3","label":"Msg","content":"Try Rome"},{"ref":"n4","label":"Msg","content":"Rome is crowded"},{"ref":"n5","label":"Msg","content":"Go in spring"}],"edges":{"Reply":[["n1","n0"],["n2","n1"],["n3","n0"],["n4","n3"],["n5","n4"]]}}}
+# llm_agg over the same paths sends them one by one (five values, the post five times).
+-STATEMENT MATCH p = (post:Msg)<-[:Reply*1..3]-(:Msg) WHERE post.id = 1 RETURN llm_agg(p, 'mock', 'summarize {s STRING}'), llm_path_agg(p, 'mock', 'summarize {s STRING}');
+---- 1
+5 values|6 nodes, 5 edges
+# Grouped by the last message, every group is one reply chain.
+-STATEMENT MATCH p = (post:Msg)<-[:Reply*1..3]-(c:Msg) WHERE post.id = 1 RETURN c.id, llm_path_agg(p, 'mock', 'summarize {s STRING}') ORDER BY c.id;
+---- 5
+2|2 nodes, 1 edges
+3|3 nodes, 2 edges
+4|2 nodes, 1 edges
+5|3 nodes, 2 edges
+6|4 nodes, 3 edges
+-STATEMENT MATCH p = (post:Msg)<-[:Reply*1..3]-(c:Msg) WHERE post.id = 1 AND c.id = 6 RETURN llm_path_agg(p, 'mock:echo', 'summarize {s STRING}', ['author']);
+---- 1
+{"paths":{"nodes":[{"ref":"n0","label":"Msg","author":"Ann"},{"ref":"n1","label":"Msg","author":"Dan"},{"ref":"n2","label":"Msg","author":"Bob"},{"ref":"n3","label":"Msg","author":"Ann"}],"edges":{"Reply":[["n1","n0"],["n2","n1"],["n3","n2"]]}}}
+-STATEMENT MATCH p = (post:Msg)<-[:Reply*1..3]-(c:Msg) WHERE post.id = 1 AND c.id = 6 RETURN llm_path_agg(p, 'mock:echo', 'summarize {s STRING}', ['Msg.author', 'Reply.none']);
+---- 1
+{"paths":{"nodes":[{"ref":"n0","label":"Msg","author":"Ann"},{"ref":"n1","label":"Msg","author":"Dan"},{"ref":"n2","label":"Msg","author":"Bob"},{"ref":"n3","label":"Msg","author":"Ann"}],"edges":{"Reply":[["n1","n0"],["n2","n1"],["n3","n2"]]}}}
+# A path of fixed length, other outputs than STRING, and a path passed through WITH.
+-STATEMENT MATCH p = (:P)-[:Knows]->(:P)-[:Knows]->(:P) RETURN llm_path_agg(p, 'mock', 'summarize {s STRING}');
+---- 1
+4 nodes, 4 edges
+-STATEMENT MATCH p = (post:Msg)<-[:Reply*1..3]-(:Msg) WHERE post.id = 1 WITH post.author AS author, p AS q RETURN author, llm_path_agg(q, 'mock', 'is the thread bad {x BOOLEAN}');
+---- 1
+Ann|False
+# Two groups with the same graph send one input.
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+-STATEMENT UNWIND [1, 2] AS i MATCH p = (post:Msg)<-[:Reply*1..3]-(:Msg) WHERE post.id = 1 RETURN i, llm_path_agg(p, 'mock', 'again {s STRING}') ORDER BY i;
+---- 2
+1|6 nodes, 5 edges
+2|6 nodes, 5 edges
+-STATEMENT CALL llm_usage() RETURN calls, input_rows, llm_rows;
+---- 1
+1|2|1
+# A property called ref or label does not hide the node's own: the properties are then nested.
+-STATEMENT CREATE NODE TABLE Tag(id INT64 PRIMARY KEY, label STRING);
+---- ok
+-STATEMENT CREATE (:Tag {id: 1, label: 'red'});
+---- ok
+-STATEMENT MATCH (t:Tag) RETURN llm_sg_agg(t, 'mock:echo', 'describe {s STRING}');
+---- 1
+{"graph":{"nodes":[{"ref":"n0","label":"Tag","properties":{"id":1,"label":"red"}}],"edges":{}}}
+# Errors.
+-STATEMENT MATCH (a:P)-[k:Knows]->(:P) RETURN llm_sg_agg(a, k, 'mock', 'describe {{a.name}} {s STRING}');
+---- error
+Binder exception: llm_sg_agg: the prompt must not contain {{...}} inputs; what to aggregate is passed in the first argument(s). To send only some properties, list their names in a last argument, such as ['name'].
+-STATEMENT MATCH (a:P)-[k:Knows*1..2]->(:P) RETURN llm_path_agg(k, 'mock', 'describe {s STRING}');
+---- error
+Binder exception: llm_path_agg: k is a relationship variable. Name the path, as in MATCH p = (a)-[*1..3]->(b), and pass p.
+-STATEMENT MATCH (a:P)-[k:Knows]->(:P) RETURN llm_sg_agg(a, k, 'mock', 'describe {s STRING}', [1, 2]);
+---- error
+Binder exception: llm_sg_agg: the properties argument must be a list of property names, such as ['name'], not INT64[].
