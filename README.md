@@ -27,8 +27,8 @@ reported in the paper:
 Requirements: CMake 3.15 or newer, a C++20 compiler (Clang, or GCC 13 or newer), Ninja, OpenSSL 3,
 and Python 3 for the scripts (on macOS: `brew install ninja openssl@3`). If GCC 13 is installed
 beside an older default compiler, build with `CC=gcc-13 CXX=g++-13 make release`. Tentō was
-developed and tested on macOS.
-<!-- TODO: say whether Linux was tried -->
+developed and tested on macOS. On Linux, `make release` was checked on Ubuntu with GCC 13; the
+tests and the experiment scripts have been run on macOS only.
 
 ```bash
 make release                 # the shell: build/release/tools/shell/lbug
