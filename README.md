@@ -24,8 +24,10 @@ reported in the paper:
 
 ## Build
 
-Requirements: CMake 3.15 or newer, a C++20 compiler, Ninja, OpenSSL 3, and Python 3 for the
-scripts (on macOS: `brew install ninja openssl@3`). Tentō was developed and tested on macOS.
+Requirements: CMake 3.15 or newer, a C++20 compiler (Clang, or GCC 13 or newer), Ninja, OpenSSL 3,
+and Python 3 for the scripts (on macOS: `brew install ninja openssl@3`). If GCC 13 is installed
+beside an older default compiler, build with `CC=gcc-13 CXX=g++-13 make release`. Tentō was
+developed and tested on macOS.
 <!-- TODO: say whether Linux was tried -->
 
 ```bash
