@@ -192,13 +192,13 @@ What the rewrite passes to `VECTOR_KNN_JOIN`:
   AND / OR / NOT, IS NULL, IN and scalar functions; a conjunct it cannot write stays after the
   search only, and a filter that does not bind is dropped). If the search ran on the whole
   target table and the conditions removed candidates afterwards, few candidates would be left: for
-  W23 at k = 10, 45 of the 35 × 10. With the same table on both sides and different conditions on the two
+  W24 at k = 10, 45 of the 35 × 10. With the same table on both sides and different conditions on the two
   sides, only the target's filter is passed. Recall ceilings on `fashion500`, a sample of 497 products of the Fashion Product
   Images dataset (the share of the answer pairs among the candidates, no model calls; self-joins
-  without the node itself), conditions after the search → before it: W23 "the same kind and colour" 0.00 / 0.09 /
+  without the node itself), conditions after the search → before it: W24 "the same kind and colour" 0.00 / 0.09 /
   0.16 → 0.17 / 0.27 / 0.67 at k = 1 / 3 / 10 (35 × k candidates instead of 5 / 21 / 45); "the same
   colour and brand" (Q10's pairs, price < 800) 0.20 / 0.43 / 0.55 → 0.29 / 0.45 / 0.57; "the same
-  brand" (Q11's) 0.10 / 0.24 / 0.38 → 0.12 / 0.28 / 0.45; W22, whose target has no condition,
+  brand" (Q11's) 0.10 / 0.24 / 0.38 → 0.12 / 0.28 / 0.45; W23, whose target has no condition,
   1.00 at every k either way.
 * **A self-join** (the same table on both sides): a node is its own nearest neighbour. When the
   WHERE rules the pair (a, a) out (`a <> b`, `id(a) <> id(b)`, or `a.key <> b.key` on the primary
@@ -493,9 +493,9 @@ fields as the request carries them (`{"values":[...]}`).
 | `semantic_join_decomposition` | `true` | at plan time, ask the model whether an `llm()` predicate on two nodes (unconnected, or in one pattern without a relationship between them) is the equality, or the difference over a closed list of values, of a value extracted from each, and rewrite it if so (see below) |
 | `llm_answer_max_age` | 0 | kept answers older than this many seconds are asked again; 0 keeps them forever (see below) |
 | `llm_persistent_cache` | `true` | keep `llm()` / `llm_agg()` answers across statements (in `<database>.llm_answers`) and reuse them (see below) |
-| `semantic_selectivity_samples` | 32 | judge an `llm()` predicate on one node for this many random nodes before planning, to estimate the share of rows it keeps; 0 uses the fixed 10% (see below) |
+| `semantic_selectivity_samples` | 32 | judge an `llm()` predicate on one node for this many random nodes before planning, or one on one relationship of a fixed pattern for this many of its edges, to estimate the share of rows it keeps; 0 uses the fixed 10% (see below) |
 | `semantic_selectivity_ask_model` | true | when (almost) no sampled node passes, ask the model what fraction of the rows pass, within the range the sample allows (see below) |
-| `semantic_input_cost` | 10000 | what one `llm()` input of about 50 tokens costs the planner, in rows of join work; lower it for a fast or cheap model, so that graph work weighs more (see below) |
+| `semantic_input_cost` | 1000000 | what one `llm()` input of about 50 tokens costs the planner, in rows of join work; lower it for a fast or cheap model, so that graph work weighs more (see below) |
 
 Set them with `CALL llm_batch_size=8;`.
 
@@ -518,7 +518,7 @@ be nested, e.g. `NOT llm(...)` or `llm(...) = 'yes'`):
   they are not a cap: a plan that judges part of the nodes asks about the values those nodes hold,
   each value held by rows / values nodes. (If the estimate capped every plan, then on a
   column of distinct values estimated 15% low, a search reaching 85% of the nodes would cost as much
-  as judging all of them.) One input costs `semantic_input_cost` (default 10000) rows of join work when it has
+  as judging all of them.) One input costs `semantic_input_cost` (default 1000000) rows of join work when it has
   about 50 tokens, and in proportion to 50 + its tokens otherwise: an input of 500 tokens
   costs 5.5 times as much, one of 10 tokens 0.6 times. The tokens of a predicate's inputs are
   measured on the plan-time sample (see Selectivity estimates); without a sample every input
@@ -677,27 +677,27 @@ tuples: they are the same, except with `mock:drop` and a window of 5, where a wi
 single tuple to ask and that mock model gives no answer to a request of one tuple. Test:
 `LlmSemanticBuffer` in `test/test_files/function/llm.test`.
 
-The workload of `scripts/paper/workload.py` with the mock model (W1 to W24, SM1 to SM10, SE1 to
+The workload of `scripts/paper/workload.py` with the mock model (W1 to W25 except W20, SM1 to SM10, SE1 to
 SE14, each on a fresh copy of its database, `semantic_buffer=false` and `true`): 24 of the 48 queries have a buffer in
-their plan, and four more (W4, SM2, SM5, SM6) have a window below a filter that stops early.
+their plan, and four more (W21, SM2, SM5, SM6) have a window below a filter that stops early.
 Every query returns the same tuples in both runs, except those that differ from run to run with
-either setting: W7, SM5 and SM6, whose LIMIT keeps different tuples, and W24, which builds a
+either setting: W16, SM5 and SM6, whose LIMIT keeps different tuples, and W25, which builds a
 graph. In six runs of the four queries with a window, the requests were the same in every run
 with the window (153, 5, 10 and 10) and varied with the `ACCUMULATE`, which several threads read
-back at once (W4 153 or 154, SM5 9 or 10, SM6 10 to 20).
-The requests are 5,627 and 5,487 in all: fewer for the two joins on pairs of images (W23 and
-SE9, 252 to 183, by the blocks above), one or two more for W14 and SE7 in some runs (749 to 750,
-496 to 498: their threads end at different times), the same for the rest. W21 asks 19 or 24
+back at once (W21 153 or 154, SM5 9 or 10, SM6 10 to 20).
+The requests are 5,627 and 5,487 in all: fewer for the two joins on pairs of images (W24 and
+SE9, 252 to 183, by the blocks above), one or two more for W3 and SE7 in some runs (749 to 750,
+496 to 498: their threads end at different times), the same for the rest. W9 asks 19 or 24
 requests from run to run with either setting (in six later runs, 24 five times with the
 accumulate and 19 five times with the buffer), so its difference in that total, 24 to 19, is
 not a gain to count on.
-The engine's own time goes up where every tuple is its own input (W22 0.8 s to 1.4 s, SM7 0.09 s
-to 0.28 s, W14 0.06 s to 0.16 s); a model answers these queries in minutes.
+The engine's own time goes up where every tuple is its own input (W23 0.8 s to 1.4 s, SM7 0.09 s
+to 0.28 s, W3 0.06 s to 0.16 s); a model answers these queries in minutes.
 
 **Extensions.** An extension is compiled with the engine's headers and must keep working with a
 later engine. The two settings therefore lie in the padding of `ClientConfig` (its size and the
 offsets of its other members are unchanged; when the struct grew, the vector extension built
-earlier crashed in W22-like queries), the new values of `LogicalOperatorType` and
+earlier crashed in W23-like queries), the new values of `LogicalOperatorType` and
 `PhysicalOperatorType` are the last ones, and `PhysicalOperator` has no new virtual function and
 no new member (`rebindResultSet` and the rule that a semantic window initializes its own child
 are decided by the operator type in the base class).
@@ -758,7 +758,8 @@ With `semantic_path_pruning` (on by default), for variable-length joins (WALK, T
   about to extend (the nodes reached by the previous hop) and does not extend the ones that fail.
   The source is not judged (it is not an intermediate node), nor are the nodes of the last hop.
   Conjuncts that do not call `llm()` still filter the whole table up front, and only reached
-  nodes that pass them are judged.
+  nodes that pass them are judged. The search does not extend a node that fails them either,
+  also when the predicate has no `llm()` part and with `semantic_path_pruning` off.
 * A predicate that calls `llm()` and reads only the end node of the path (e.g. `WHERE llm(...
   {{t.code}} ...)` for `-[*1..3]->(t)`) is judged, after the search from each start node, only on
   the nodes the search reached, when the plan extends the path towards that node. Without this,
@@ -1053,15 +1054,15 @@ The model writes one extraction instruction for each side. When both sides read 
 properties of the same tables (a self-join such as Q9), both sides use the first one.
 Two wordings can label the same picture differently, so that the two sides
 disagree on equal inputs, the result is not symmetric, and every image is asked twice: in one
-run of W23 with two different instructions, 70 rows were asked and F1 was 0.56, while
+run of W24 with two different instructions, 70 rows were asked and F1 was 0.56, while
 other runs asked 35 rows. With one instruction, the two calls ask the same question up to
 variable names and share one runtime: each image is asked once and gets one value. In five runs
-of W23 the engine asked 35 rows (10 to 12 requests, $0.015 to $0.016), and every result was
+of W24 the engine asked 35 rows (10 to 12 requests, $0.015 to $0.016), and every result was
 symmetric. F1 was 0.72, 0.84, 0.57, 0.84 and 0.74: the planner question is asked again in every
 run, and the instruction it gets back sets how fine the labels are (a single noun puts shirts and
 t-shirts together).
 
-The equality becomes a hash join also below cheap conditions on both sides. In W23,
+The equality becomes a hash join also below cheap conditions on both sides. In W24,
 `a.id <> b.id` is a FILTER between the decomposed equality and the cross product. The
 optimizer (`findExpressionJoinCrossProduct` in `filter_push_down_optimizer.cpp`) looks for the
 cross product through ACCUMULATE, PROJECTION and FLATTEN, and also through a FILTER that is not
@@ -1166,6 +1167,34 @@ OpenFlights, `s.code STARTS WITH 'BO'` keeps 17 airports, estimated at 21; at 10
 two flights would reach almost every airport, and the planner would judge all 6,072 first. These
 estimates are not kept on the database and not listed by `semantic_selectivity()`; `EXPLAIN
 LOGICAL` shows them as the filter's cardinality.
+
+**Predicates on a relationship.** A WHERE conjunct that calls an expensive function
+and reads a single relationship of a fixed pattern is sampled over edges, with the same numbers
+as a predicate on a node: K edges for the selectivity, doubled up to 4K when at most one passes,
+then the question to the model; and a second sample of 4K edges that is only looked up, for the
+share of answered inputs and the length of an input. The predicate may read the relationship's
+properties (`{{e.note}}`, `{{e, EXC}}`) in any pattern. In a directed pattern it may also read the
+relationship's own two nodes, as `{{e}}` and `{{e, INC}}` do for the endpoints they show the
+model: the source node of the pattern is then the stored source of every edge, so a sampled edge
+decides the whole input. Not sampled, and kept at 10%: a whole relationship of an undirected
+pattern, a predicate that reads two relationships or a node that is not an endpoint of its
+relationship, and the relationship predicate of a recursive pattern (see Known limitations).
+
+* *The sample.* Source nodes are drawn at random from the node tables that are stored sources of
+  the relationship's tables, and up to K / 8 edges of each are taken, so a sample of K edges has
+  at least eight source nodes. It is not uniform over the edges: an edge of a node with few edges
+  is drawn more often than an edge of a hub. `semantic_selectivity()` lists the estimate with the
+  relationship tables and their numbers of edges in `tables`.
+* *No conditions.* Cheap predicates on the relationship or on its nodes do not narrow the sample
+  (the `condition` column stays empty): with `a.code = 'HNL'` the sample is still drawn from the
+  whole table, not from the edges of that airport.
+* *Distinct inputs.* Where such a predicate is pulled up over further joins, the rows that reach
+  it draw on the edges that reach it pushed down (right after the extend that reads the
+  relationship) and may repeat them: its inputs are estimated as the expected number of distinct
+  edges among them, `d × (1 - (1 - 1/d)^rows)` for `d` edges, as for a node. At the pushed-down
+  place every row counts.
+
+Test: `LlmEdgeSelectivity` in `test/test_files/function/llm.test`.
 
 **End-node predicates of a path.** A predicate on the end node of a variable-length path that sits
 on the end node's scan, joined with the path, is judged by the path search only for the end nodes
@@ -1277,8 +1306,9 @@ the totals of all queries since its previous call.
 ## Known limitations
 
 * The selectivity of a semantic predicate is estimated from a sample only when it reads a single
-  node (see Selectivity estimates); a predicate on several variables, a path or a subgraph keeps
-  the fixed 0.1. A sample of 32 nodes cannot tell a pass rate of 1% from 10%, so close estimates
+  node or a single relationship of a fixed pattern (see Selectivity estimates); a predicate on
+  several variables, a path or a subgraph, and the relationship predicate of a recursive pattern,
+  keep the fixed 0.1. A sample of 32 nodes cannot tell a pass rate of 1% from 10%, so close estimates
   can be decided by small differences in input length.
 * `llm()` deduplicates and batches the rows of one vector (up to 2,048) at a time; rows of
   different vectors meet only in the cache. `llm_batch_order` orders rows within a vector.

@@ -11,11 +11,14 @@
 #include "binder/expression/rel_expression.h"
 #include "binder/expression_visitor.h"
 #include "catalog/catalog.h"
+#include "catalog/catalog_entry/rel_group_catalog_entry.h"
 #include "catalog/catalog_entry/table_catalog_entry.h"
 #include "common/constants.h"
 #include "common/types/internal_id_util.h"
 #include "expression_evaluator/expression_evaluator.h"
 #include "graph/graph.h"
+#include "graph/graph_entry.h"
+#include "graph/on_disk_graph.h"
 #include "processor/expression_mapper.h"
 #include "processor/operator/step_evaluator.h"
 #include "processor/result/result_set_descriptor.h"
@@ -208,9 +211,22 @@ void NodePropertyReader::resetForReuse() {
 NodeSampler::NodeSampler(main::ClientContext* context, const Expression& node,
     const expression_vector& conditions, uint64_t seed)
     : context{context}, random{seed} {
+    init(node.constCast<NodeExpression>().getTableIDs());
+    if (valid && !conditions.empty()) {
+        this->conditions = LazyNodePredicate::create(context, node, conditions);
+    }
+}
+
+NodeSampler::NodeSampler(main::ClientContext* context, const std::vector<table_id_t>& tableIDs,
+    uint64_t seed)
+    : context{context}, random{seed} {
+    init(tableIDs);
+}
+
+void NodeSampler::init(const std::vector<table_id_t>& tableIDs) {
     auto transaction = transaction::Transaction::Get(*context);
     auto storageManager = StorageManager::Get(*context);
-    for (auto tableID : node.constCast<NodeExpression>().getTableIDs()) {
+    for (auto tableID : tableIDs) {
         if (!storageManager->containsTable(tableID)) {
             valid = false;
             return;
@@ -232,9 +248,6 @@ NodeSampler::NodeSampler(main::ClientContext* context, const Expression& node,
         for (offset_t i = numRows; i > 1; --i) {
             std::swap(permutation[i - 1], permutation[random() % i]);
         }
-    }
-    if (!conditions.empty()) {
-        this->conditions = LazyNodePredicate::create(context, node, conditions);
     }
 }
 
@@ -472,7 +485,8 @@ LazyRelPredicate::LazyRelPredicate(main::ClientContext* context, expression_vect
 LazyRelPredicate::~LazyRelPredicate() = default;
 
 void LazyRelPredicate::resolve(graph::Graph& graph, const std::vector<nodeID_t>& boundNodeIDs,
-    ExtendDirection direction, std::vector<std::pair<relID_t, nodeID_t>>* scannedEdges) {
+    ExtendDirection direction, std::vector<std::pair<relID_t, nodeID_t>>* scannedEdges,
+    const rel_id_set_t* onlyRelIDs) {
     std::unique_lock lck{mtx};
     struct NbrScan {
         bool fwd;
@@ -500,6 +514,9 @@ void LazyRelPredicate::resolve(graph::Graph& graph, const std::vector<nodeID_t>&
         auto relID = propertyVectors[0]->template getValue<relID_t>(i);
         if (scannedEdges != nullptr) {
             scannedEdges->emplace_back(relID, nbrNodeIDs[i]);
+        }
+        if (onlyRelIDs != nullptr && !onlyRelIDs->contains(relID)) {
+            return;
         }
         auto& tableStatus = status[relID.tableID];
         if (relID.offset >= tableStatus.size()) {
@@ -611,6 +628,176 @@ void LazyRelPredicate::resetForReuse() {
             endpoint->reader->resetForReuse();
         }
     }
+}
+
+static uint64_t tablePairKey(table_id_t srcTableID, table_id_t dstTableID) {
+    return (static_cast<uint64_t>(srcTableID) << 32) ^ static_cast<uint64_t>(dstTableID);
+}
+
+EdgeSampler::EdgeSampler(main::ClientContext* context, const RelExpression& rel)
+    : context{context} {
+    auto transaction = transaction::Transaction::Get(*context);
+    auto storageManager = StorageManager::Get(*context);
+    auto srcTableIDs = rel.getSrcNode()->getTableIDsSet();
+    auto dstTableIDs = rel.getDstNode()->getTableIDsSet();
+    const auto undirected = rel.getDirectionType() != RelDirectionType::SINGLE;
+    // sourceTableIDs is filled in the order of the catalog entries, so that the same seed draws
+    // the same sample.
+    std::vector<catalog::TableCatalogEntry*> nodeEntries;
+    std::unordered_set<table_id_t> nodeTableIDs;
+    for (auto& node : {rel.getSrcNode(), rel.getDstNode()}) {
+        for (auto entry : node->getEntries()) {
+            if (!storageManager->containsTable(entry->getTableID())) {
+                valid = false;
+                return;
+            }
+            if (nodeTableIDs.insert(entry->getTableID()).second) {
+                nodeEntries.push_back(entry);
+            }
+        }
+    }
+    std::vector<catalog::TableCatalogEntry*> relEntries;
+    for (auto entry : rel.getEntries()) {
+        uint64_t numRows = 0;
+        auto connects = false;
+        for (auto& info : entry->constCast<catalog::RelGroupCatalogEntry>().getRelEntryInfos()) {
+            auto from = info.nodePair.srcTableID;
+            auto to = info.nodePair.dstTableID;
+            if (!(srcTableIDs.contains(from) && dstTableIDs.contains(to)) &&
+                !(undirected && srcTableIDs.contains(to) && dstTableIDs.contains(from))) {
+                continue;
+            }
+            if (!storageManager->containsTable(info.oid)) {
+                valid = false;
+                return;
+            }
+            connects = true;
+            tablePairs.insert(tablePairKey(from, to));
+            if (std::find(sourceTableIDs.begin(), sourceTableIDs.end(), from) ==
+                sourceTableIDs.end()) {
+                sourceTableIDs.push_back(from);
+            }
+            numRows += storageManager->getTable(info.oid)->getNumTotalRows(transaction);
+        }
+        if (!connects) {
+            continue;
+        }
+        relEntries.push_back(entry);
+        numEdges += numRows;
+        tables += (tables.empty() ? "" : ", ") + entry->getName() + " (" +
+                  std::to_string(numRows) + " rows)";
+    }
+    if (relEntries.empty()) {
+        valid = false;
+        return;
+    }
+    graph = std::make_unique<graph::OnDiskGraph>(context,
+        graph::NativeGraphEntry(std::move(nodeEntries), std::move(relEntries)));
+    scans = std::make_unique<EdgeScans>(*graph, ExtendDirection::FWD,
+        std::vector<std::string>{InternalKeyword::ID});
+}
+
+void EdgeSampler::setSeed(uint64_t seed) {
+    if (!valid) {
+        return;
+    }
+    random.seed(seed);
+    drawn.clear();
+    sources = std::make_unique<NodeSampler>(context, sourceTableIDs, seed);
+    valid = sources->isValid();
+}
+
+EdgeSampler::~EdgeSampler() = default;
+
+graph::Graph& EdgeSampler::getGraph() {
+    return *graph;
+}
+
+std::vector<EdgeSampler::Edge> EdgeSampler::next(uint64_t n) {
+    std::vector<Edge> result;
+    if (sources == nullptr) {
+        setSeed(0);
+    }
+    if (!valid) {
+        return result;
+    }
+    // At most this many edges of one source node, so that a sample of n edges has at least eight
+    // source nodes.
+    const auto maxPerNode = std::max<uint64_t>(1, n / 8);
+    // A bounded number of source nodes, so that a table of nodes that mostly have no such edge
+    // cannot loop for long.
+    auto nodeBudget = 64 * n + 4096;
+    std::vector<Edge> edges;
+    while (result.size() < n && nodeBudget > 0) {
+        auto nodeIDs = sources->next(std::min<uint64_t>(nodeBudget, n - result.size()));
+        if (nodeIDs.empty()) {
+            break;
+        }
+        nodeBudget -= nodeIDs.size();
+        for (auto& nodeID : nodeIDs) {
+            edges.clear();
+            scans->forEachEdge(nodeID, [&](auto nbrNodeIDs, auto propertyVectors, auto i, bool) {
+                auto nbrNodeID = nbrNodeIDs[i];
+                auto relID = propertyVectors[0]->template getValue<relID_t>(i);
+                if (tablePairs.contains(tablePairKey(nodeID.tableID, nbrNodeID.tableID)) &&
+                    !drawn.contains(relID)) {
+                    edges.push_back(Edge{nodeID, relID, nbrNodeID});
+                }
+            });
+            // Not std::shuffle or std::sample, whose results differ between standard libraries.
+            const auto numTaken =
+                std::min<uint64_t>({maxPerNode, edges.size(), n - result.size()});
+            for (uint64_t k = 0; k < numTaken; ++k) {
+                std::swap(edges[k], edges[k + random() % (edges.size() - k)]);
+                drawn.insert(edges[k].rel);
+                result.push_back(edges[k]);
+            }
+            if (result.size() == n) {
+                break;
+            }
+        }
+    }
+    return result;
+}
+
+uint64_t judgeRelPredicate(main::ClientContext* context, const RelExpression& rel,
+    std::shared_ptr<Expression> predicate, graph::Graph& graph,
+    const std::vector<EdgeSampler::Edge>& edges) {
+    if (edges.empty()) {
+        return 0;
+    }
+    auto collector = PropertyExprCollector();
+    collector.visit(predicate);
+    auto properties = collector.getPropertyExprs();
+    // The relationship's own internal ID, for the hidden use of it (e.g. in its label).
+    properties.push_back(rel.getInternalID());
+    // In a directed pattern the source node of the pattern is the stored source of the edge, so
+    // the predicate may read the two nodes, as {{e}} does for the endpoints it shows the model;
+    // the relationship as a whole is evaluated from their internal IDs.
+    std::shared_ptr<Expression> srcNode, dstNode;
+    if (rel.getDirectionType() == RelDirectionType::SINGLE && !rel.isSelfLoop()) {
+        srcNode = rel.getSrcNode();
+        dstNode = rel.getDstNode();
+        properties.push_back(rel.getSrcNode()->getInternalID());
+        properties.push_back(rel.getDstNode()->getInternalID());
+    }
+    auto lazyPredicate = LazyRelPredicate(context, {std::move(predicate)},
+        ExpressionUtil::removeDuplication(properties), srcNode, dstNode);
+    std::vector<nodeID_t> boundNodeIDs;
+    node_id_set_t seen;
+    rel_id_set_t relIDs;
+    for (auto& edge : edges) {
+        if (seen.insert(edge.src).second) {
+            boundNodeIDs.push_back(edge.src);
+        }
+        relIDs.insert(edge.rel);
+    }
+    lazyPredicate.resolve(graph, boundNodeIDs, ExtendDirection::FWD, nullptr, &relIDs);
+    uint64_t numPassed = 0;
+    for (auto& edge : edges) {
+        numPassed += lazyPredicate.passes(edge.rel);
+    }
+    return numPassed;
 }
 
 } // namespace processor

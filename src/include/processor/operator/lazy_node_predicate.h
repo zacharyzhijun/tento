@@ -13,6 +13,7 @@
 #include "binder/expression/expression.h"
 #include "common/enums/extend_direction.h"
 #include "common/mask.h"
+#include "common/types/internal_id_util.h"
 #include "graph/graph.h"
 #include "planner/operator/schema.h"
 #include "processor/operator/scan/scan_node_table.h"
@@ -24,6 +25,7 @@ class ExpressionEvaluator;
 } // namespace evaluator
 namespace graph {
 class Graph;
+class OnDiskGraph;
 } // namespace graph
 namespace binder {
 class RelExpression;
@@ -176,6 +178,9 @@ class NodeSampler {
 public:
     NodeSampler(main::ClientContext* context, const binder::Expression& node,
         const binder::expression_vector& conditions, uint64_t seed);
+    // Draws from the given node tables, without conditions.
+    NodeSampler(main::ClientContext* context, const std::vector<common::table_id_t>& tableIDs,
+        uint64_t seed);
     ~NodeSampler();
 
     // False if a table of the node is not in this database's storage (e.g. an attached table).
@@ -184,6 +189,7 @@ public:
     std::vector<common::nodeID_t> next(uint64_t n);
 
 private:
+    void init(const std::vector<common::table_id_t>& tableIDs);
     // The next row position of the sequence, if any.
     std::optional<common::offset_t> draw();
 
@@ -232,10 +238,12 @@ public:
 
     // Scan the edges of the given nodes in the given direction (through the graph's own scans, so
     // cheap relationship predicates and neighbour masks apply), and judge the ones not judged
-    // before. If scannedEdges is given, every scanned edge is appended as (edge, neighbour).
+    // before. If scannedEdges is given, every scanned edge is appended as (edge, neighbour). If
+    // onlyRelIDs is given, only these edges are judged (a sample, see EdgeSampler).
     void resolve(graph::Graph& graph, const std::vector<common::nodeID_t>& boundNodeIDs,
         common::ExtendDirection direction,
-        std::vector<std::pair<common::relID_t, common::nodeID_t>>* scannedEdges = nullptr);
+        std::vector<std::pair<common::relID_t, common::nodeID_t>>* scannedEdges = nullptr,
+        const common::rel_id_set_t* onlyRelIDs = nullptr);
     // Whether an edge was judged and passed.
     bool passes(common::relID_t relID) const;
 
@@ -274,6 +282,64 @@ private:
     common::table_id_map_t<std::vector<uint8_t>> status;
     std::mutex mtx;
 };
+
+// Selectivity estimation at plan time for a predicate on the relationship of a fixed pattern
+// (2026-12-19): draws stored edges of the relationship's tables that connect tables of the
+// pattern's two nodes, without repeats (the seed decides the order). Nodes are drawn at random as
+// stored sources and a few edges of each are taken, so that the sample spreads over many nodes.
+// It is not uniform over the edges: an edge of a node with few edges is drawn more often than one
+// of a hub. Each call to next() continues the same sequence, so a sample can be extended.
+class EdgeSampler {
+public:
+    // An edge with its stored source and destination.
+    struct Edge {
+        common::nodeID_t src;
+        common::relID_t rel;
+        common::nodeID_t dst;
+    };
+
+    EdgeSampler(main::ClientContext* context, const binder::RelExpression& rel);
+    ~EdgeSampler();
+
+    // Starts the sequence the seed decides; before the first call to next().
+    void setSeed(uint64_t seed);
+
+    // False if a table of the relationship or of its nodes is not in this database's storage
+    // (e.g. an attached table), or no relationship table connects the tables of the two nodes.
+    bool isValid() const { return valid; }
+    // Up to n more edges; fewer when the source nodes, or the draws allowed for one call, run
+    // out.
+    std::vector<Edge> next(uint64_t n);
+    // The graph of the relationship's tables, to judge the sampled edges (judgeRelPredicate).
+    graph::Graph& getGraph();
+    // Stored edges of the relationship's tables.
+    uint64_t getNumEdges() const { return numEdges; }
+    // The relationship tables with their numbers of edges, e.g. "FLIGHT (37041 rows)".
+    const std::string& getTablesString() const { return tables; }
+
+private:
+    main::ClientContext* context;
+    bool valid = true;
+    std::unique_ptr<graph::OnDiskGraph> graph;
+    std::unique_ptr<EdgeScans> scans;
+    // The node tables that are stored sources of the pattern's edges.
+    std::vector<common::table_id_t> sourceTableIDs;
+    std::unique_ptr<NodeSampler> sources;
+    std::mt19937_64 random;
+    // (stored source table, stored destination table) pairs the pattern allows.
+    std::unordered_set<uint64_t> tablePairs;
+    common::rel_id_set_t drawn;
+    uint64_t numEdges = 0;
+    std::string tables;
+};
+
+// Judges a predicate that reads only the relationship `rel` of a fixed pattern, or `rel` and its
+// two nodes in a directed pattern (as {{e}} with its endpoints does), for the sampled edges and
+// returns how many passed. The predicate is evaluated as it is, so an llm() call goes through the
+// statement's runtime and the answers stay in its cache.
+uint64_t judgeRelPredicate(main::ClientContext* context, const binder::RelExpression& rel,
+    std::shared_ptr<binder::Expression> predicate, graph::Graph& graph,
+    const std::vector<EdgeSampler::Edge>& edges);
 
 // A condition on consecutive relationships of a variable-length path (it uses previous(r)), judged
 // per search level for pairs (an edge that reached a node, an edge leaving that node), in batches.

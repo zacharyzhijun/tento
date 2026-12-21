@@ -1089,6 +1089,21 @@ void RecursiveExtend::executeInternal(ExecutionContext* context) {
                 outputNodePredicate->resolve(getReachedOutputNodes(*bfsGraph, sourceNodeID,
                     bindData, *graph, transaction, sharedState->getOutputNodeMaskMap()));
             }
+            // A variable-length search that prunes by the mask of its path node predicate keeps
+            // few nodes active, so it may stay sparse although it found many paths, and a sparse
+            // search writes its paths on one thread. Each recorded edge ends at least one path:
+            // with more of them than the threshold, write in parallel.
+            if (function->getFunctionName() == VarLenJoinsFunction::name &&
+                sharedState->getPathNodeMaskMap() != nullptr &&
+                computeState->frontierPair->getState() == GDSDensityState::SPARSE) {
+                auto numParents = computeState->auxiliaryState->ptrCast<PathAuxiliaryState>()
+                                      ->getBFSGraphManager()
+                                      ->getCurrentGraph()
+                                      ->getNumParents();
+                if (numParents > clientContext->getClientConfig()->sparseFrontierThreshold) {
+                    computeState->switchToDense(context, graph);
+                }
+            }
             auto writer = function->getOutputWriter(context, bindData, *computeState, sourceNodeID,
                 sharedState.get());
             auto vertexCompute = std::make_unique<RJVertexCompute>(

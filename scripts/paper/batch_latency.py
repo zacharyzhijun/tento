@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """How the batch size, the number of requests in flight and the model's thinking effort set Tentō's
-latency (Gemini 3.8 Flash, the simple per-row queries W1, W2, W11).
+latency (Gemini 3.8 Flash, the simple per-row queries W11, W12, W19).
 
-BigQuery answered the simple per-row queries (W1, W2, W11) faster than Tentō although it made 16
-times as many calls. The first check (batch size and requests in flight, W1) showed that a query
+BigQuery answered the simple per-row queries (W11, W12, W19) faster than Tentō although it made 16
+times as many calls. The first check (batch size and requests in flight, W11) showed that a query
 takes as long as its slowest call, and the slowest calls are the ones where the model thinks for
 thousands of tokens; batch size mattered little. Google's bill then showed that BigQuery's calls
 barely think. The second check runs the queries with a lower thinking effort.
@@ -22,7 +22,7 @@ Usage:
     python3 $P --upstream $U --port 18123 --log $L &
     python3 $P --upstream $U --port 18124 --log $L --reasoning low &
     python3 $P --upstream $U --port 18125 --log $L --reasoning minimal &
-    OPENROUTER_API_KEY=... python3 scripts/paper/batch_latency.py --queries W1 W2 W11 --runs 3 \\
+    OPENROUTER_API_KEY=... python3 scripts/paper/batch_latency.py --queries W11 W12 W19 --runs 3 \\
         --configs 16:16 16:16:low 16:16:minimal --ports default=18123 low=18124 minimal=18125 \\
         --out ~/lbug_data/paper_eval/effort_test
 """
@@ -44,7 +44,7 @@ from workload import MODELS, WORKLOAD  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 E = os.path.expanduser("~/lbug_data/paper_eval")
-QUERIES = ("W1", "W2", "W11")
+QUERIES = ("W11", "W12", "W19")
 
 
 def run_one(args, query_name, batch, threads, port, k):
@@ -98,11 +98,11 @@ SYN = {"thriller": "mystery & thriller", "mystery": "mystery & thriller",
 
 def quality(query_name, rows):
     reviews = {int(r["id"]): r for r in csv.DictReader(open(f"{E}/export/review.csv"))}
-    if query_name == "W1":  # accuracy of the negative flags
+    if query_name == "W11":  # accuracy of the negative flags
         scored = [(rid, v) for rid, v in rows if reviews.get(rid, {}).get("text")]
         return sum(bool(v) == (reviews[rid]["sentiment_gt"] == "NEGATIVE")
                    for rid, v in scored) / len(scored)
-    if query_name == "W2":  # genre accuracy, synonyms allowed
+    if query_name == "W12":  # genre accuracy, synonyms allowed
         movies = {int(r["id"]): r for r in csv.DictReader(open(f"{E}/export/movie.csv"))}
         ok = 0
         scored = [(mid, g) for mid, g in rows if movies[mid]["genre_gt"]]
@@ -111,7 +111,7 @@ def quality(query_name, rows):
             a = re.sub(r"[^a-z&' -]", "", str(g or "").lower()).strip()
             ok += a in labels or SYN.get(a) in labels
         return ok / len(scored)
-    if query_name == "W11":  # F1 of the returned negative reviews
+    if query_name == "W19":  # F1 of the returned negative reviews
         truth = {rid for rid, r in reviews.items() if r["critic"] == "James Berardinelli"
                  and r["text"] and r["sentiment_gt"] == "NEGATIVE"}
         got = {row[0] for row in rows}
@@ -149,7 +149,7 @@ def summarize(record, log):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--queries", nargs="+", default=["W1"], choices=QUERIES)
+    parser.add_argument("--queries", nargs="+", default=["W11"], choices=QUERIES)
     parser.add_argument("--configs", nargs="+", default=["16:16", "16:64", "10:64", "4:64"],
                         metavar="BATCH:THREADS[:EFFORT]")
     parser.add_argument("--runs", type=int, default=1)

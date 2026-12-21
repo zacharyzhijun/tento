@@ -78,6 +78,16 @@ public:
     virtual ParentList* getParentListHead(common::offset_t offset) = 0;
     virtual ParentList* getParentListHead(common::nodeID_t nodeID) = 0;
 
+    // The edges recorded so far. Each one ends at least one path, so this is a lower bound of
+    // the paths that the search found.
+    uint64_t getNumParents() const {
+        uint64_t result = 0;
+        for (auto& block : blocks) {
+            result += block->getNumObjects();
+        }
+        return result;
+    }
+
     virtual void setParentList(common::offset_t offset, ParentList* parentList) = 0;
 
     template<class TARGET>

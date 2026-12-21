@@ -56,9 +56,9 @@ class VarLenJoinsEdgeCompute : public EdgeCompute {
 public:
     VarLenJoinsEdgeCompute(DenseSparseDynamicFrontierPair* frontierPair,
         BFSGraphManager* bfsGraphManager, const LazyRelPredicate* relPredicate,
-        const LazyRelPairPredicate* pairPredicate)
+        const LazyRelPairPredicate* pairPredicate, const NodeOffsetMaskMap* nodeMask)
         : frontierPair{frontierPair}, bfsGraphManager{bfsGraphManager},
-          relPredicate{relPredicate}, pairPredicate{pairPredicate} {
+          relPredicate{relPredicate}, pairPredicate{pairPredicate}, nodeMask{nodeMask} {
         block = bfsGraphManager->getCurrentGraph()->addNewBlock();
     };
 
@@ -96,14 +96,32 @@ public:
             }
             bfsGraphManager->getCurrentGraph()->addParent(frontierPair->getCurrentIter(),
                 boundNodeID, edgeID, nbrNodeID, fwdEdge, block);
-            activeNodes.push_back(nbrNodeID);
+            // A node outside the mask of the path node predicate stays reached, so it can still
+            // end a path, but it is an intermediate node of none: the next iteration does not
+            // extend it.
+            if (canBeIntermediate(nbrNodeID)) {
+                activeNodes.push_back(nbrNodeID);
+            }
         });
         return activeNodes;
     }
 
     std::unique_ptr<EdgeCompute> copy() override {
         return std::make_unique<VarLenJoinsEdgeCompute>(frontierPair, bfsGraphManager,
-            relPredicate, pairPredicate);
+            relPredicate, pairPredicate, nodeMask);
+    }
+
+private:
+    bool canBeIntermediate(nodeID_t nodeID) {
+        if (nodeMask == nullptr) {
+            return true;
+        }
+        if (nodeID.tableID != maskTableID) {
+            maskTableID = nodeID.tableID;
+            mask = nodeMask->containsTableID(maskTableID) ? nodeMask->getOffsetMask(maskTableID) :
+                                                            nullptr;
+        }
+        return mask == nullptr || mask->isMasked(nodeID.offset);
     }
 
 private:
@@ -111,6 +129,10 @@ private:
     BFSGraphManager* bfsGraphManager;
     const LazyRelPredicate* relPredicate;
     const LazyRelPairPredicate* pairPredicate;
+    // Mask of the path node predicate, if any, and its mask of the table looked up last.
+    const NodeOffsetMaskMap* nodeMask;
+    table_id_t maskTableID = INVALID_TABLE_ID;
+    SemiMask* mask = nullptr;
     ObjectBlock<ParentList>* block = nullptr;
 };
 
@@ -162,7 +184,7 @@ private:
             std::move(currentDenseFrontier), std::move(nextDenseFrontier));
         auto edgeCompute = std::make_unique<VarLenJoinsEdgeCompute>(frontierPair.get(),
             bfsGraph.get(), sharedState->getLazyPathRelPredicate(),
-            sharedState->getLazyPathRelPairPredicate());
+            sharedState->getLazyPathRelPairPredicate(), sharedState->getPathNodeMaskMap());
         auto auxiliaryState = std::make_unique<PathAuxiliaryState>(std::move(bfsGraph));
         return std::make_unique<GDSComputeState>(std::move(frontierPair), std::move(edgeCompute),
             std::move(auxiliaryState));
@@ -175,7 +197,8 @@ private:
                             ->getBFSGraphManager()
                             ->getCurrentGraph();
         auto writerInfo = bindData.getPathWriterInfo();
-        writerInfo.pathNodeMask = sharedState->getPathNodeMaskMap();
+        // The search does not extend a node outside the mask of the path node predicate
+        // (VarLenJoinsEdgeCompute), so every path it recorded passes: the writer needs no mask.
         writerInfo.outputNodePredicate = sharedState->getLazyOutputNodePredicate();
         writerInfo.pathRelPairPredicate = sharedState->getLazyPathRelPairPredicate();
         return std::make_unique<VarLenPathsOutputWriter>(context->clientContext,

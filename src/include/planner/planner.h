@@ -486,5 +486,13 @@ private:
     std::vector<extension::PlannerExtension*> plannerExtensions;
 };
 
+// The relationship of a fixed pattern that a predicate reads, if it reads only that relationship,
+// or that relationship and its own two nodes in a directed pattern, as {{e}} does for the endpoints
+// it shows the model; and no subquery. Null otherwise. Such a predicate is sampled over edges
+// (Planner::estimateSemanticSelectivities). Defined in plan_semantic_selectivity.cpp.
+std::shared_ptr<binder::RelExpression> getOnlyRelOfPredicate(
+    const binder::QueryGraphCollection& queryGraphCollection,
+    const std::shared_ptr<binder::Expression>& predicate);
+
 } // namespace planner
 } // namespace lbug

@@ -784,7 +784,7 @@ std::unique_ptr<BoundReadingClause> Binder::tryKnnJoinCandidates(
         const auto searchK = sameTable && !excludeSelf ? k + 1 : k;
         // The WHERE's cheap conditions on one side go into the search as a filter query of that
         // side (2026-11-15). Applied after the search, as before, they dropped candidates: the
-        // nearest nodes of the whole table that fail them leave fewer than k per source (W23 at
+        // nearest nodes of the whole table that fail them leave fewer than k per source (W24 at
         // k = 10 kept 45 of 350). Conditions that cannot be written back stay after the search.
         std::array<std::string, 2> filters;
         for (auto j = 0u; j < 2; ++j) {

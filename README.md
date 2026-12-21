@@ -157,7 +157,7 @@ Settings are changed with `CALL <name>=<value>;` and hold for the connection. Th
 | `semantic_limit` | true | Stop asking the LLM once a `LIMIT` is satisfied |
 | `semantic_path_pruning` | true | In a recursive pattern, judge only what the search reaches |
 | `semantic_path_decomposition`, `semantic_join_decomposition` | true | At plan time, ask the LLM whether a semantic predicate can be split |
-| `semantic_selectivity_samples` | 32 | Nodes sampled to estimate the selectivity of a semantic predicate |
+| `semantic_selectivity_samples` | 32 | Nodes or relationships sampled to estimate the selectivity of a semantic predicate |
 
 The full list is in the Settings section of `docs/llm_semantic_operators.md`.
 
@@ -178,7 +178,7 @@ E2E_TEST_FILES_DIRECTORY=test/test_files build/release/test/runner/e2e_test \
 build/release/test/planner/planner_tests
 ```
 
-The two commands end with `[  PASSED  ] 48 tests.` and `[  PASSED  ] 37 tests.`
+The two commands end with `[  PASSED  ] 49 tests.` and `[  PASSED  ] 37 tests.`
 
 ## Reproducing the experiments
 
@@ -206,14 +206,19 @@ keys (`scripts/paper/workload.py`, `MODELS`):
 The runner expects one database file per data set in one folder (`--data`, by default
 `~/lbug_data/demo`). No data set is redistributed here; each is built from its source.
 
+The queries carry the numbers of the paper: W1–W10 use semantic operators on the structure of the
+graph (recursive patterns, whole paths, subgraphs, writing back, building a graph), W11–W22 use
+them on tuples, and W23 and W24 pass images to the LLM. Within each group the queries of one data
+set are next to each other. `scripts/paper/workload.py` holds every query with its number.
+
 | Database | Queries | Source | Built by |
 |---|---|---|---|
-| `semantic_movies.lbdb` | W1–W3, W5–W9, W11 | SemanticMovies, from the [iPDB repository](https://github.com/purduedb/iPDb) (`benchmark/semantic_benchmark/data`) | `scripts/llm/load_semantic_movies.py` |
-| `flights.lbdb`, `flights_code.lbdb`, `flights_country.lbdb` | W12, W13 (`flights`); W14, W18 (`flights_code`); W10 (`flights_country`) | [OpenFlights](https://github.com/jpatokal/openflights) (`airports.dat`, `routes.dat`; Open Database License) | `scripts/llm/load_openflights.py`, then the commands below |
-| `ldbc.lbdb` | W4, W15–W17, W20, W21 | LDBC SNB at scale factor 0.1 (`dataset/ldbc-sf01` of LadybugDB's test data) | the commands below |
-| `kg.lbdb` | W19 | an empty database | the commands below |
+| `semantic_movies.lbdb` | W11–W20 | SemanticMovies, from the [iPDB repository](https://github.com/purduedb/iPDb) (`benchmark/semantic_benchmark/data`) | `scripts/llm/load_semantic_movies.py` |
+| `flights.lbdb`, `flights_code.lbdb`, `flights_country.lbdb` | W1, W2 (`flights`); W3, W4 (`flights_code`); W22 (`flights_country`) | [OpenFlights](https://github.com/jpatokal/openflights) (`airports.dat`, `routes.dat`; Open Database License) | `scripts/llm/load_openflights.py`, then the commands below |
+| `ldbc.lbdb` | W5–W9, W21 | LDBC SNB at scale factor 0.1 (`dataset/ldbc-sf01` of LadybugDB's test data) | the commands below |
+| `kg.lbdb` | W10 | an empty database | the commands below |
 | `sembench_movie.lbdb` | SM1–SM10 | [SemBench](https://github.com/SemBench/SemBench), scenario `movie`, `sf_2000` | `scripts/paper/sembench_movie.py prepare` |
-| `ecomm_sf500.lbdb` | W22, W23, SE1–SE14 | SemBench, scenario `ecomm`, its sample `sf_500` of the Fashion Product Images data set | `scripts/paper/build_ecomm_lbdb.py` |
+| `ecomm_sf500.lbdb` | W23, W24, SE1–SE14 | SemBench, scenario `ecomm`, its sample `sf_500` of the Fashion Product Images data set | `scripts/paper/build_ecomm_lbdb.py` |
 
 ```bash
 D=~/lbug_data/demo; mkdir -p $D/openflights
@@ -240,7 +245,7 @@ printf "CREATE NODE TABLE Airport(code STRING PRIMARY KEY);\nCREATE REL TABLE FL
 L=$PWD/dataset/ldbc-sf01
 { cat $L/schema.cypher; sed "s|\"\([A-Za-z_0-9]*\.csv\)\"|\"$L/\1\"|" $L/copy.cypher; } | $LBUG $D/ldbc.lbdb -b
 
-# The empty database of W19
+# The empty database of W10
 printf "CREATE NODE TABLE University(name STRING PRIMARY KEY, city STRING);\nCREATE NODE TABLE Professor(name STRING PRIMARY KEY, field STRING);\nCREATE NODE TABLE Student(name STRING PRIMARY KEY);\nCREATE NODE TABLE Company(name STRING PRIMARY KEY);\nCREATE REL TABLE FACULTY_AT(FROM Professor TO University);\nCREATE REL TABLE ADVISED(FROM Professor TO Student);\nCREATE REL TABLE WORKS_AT(FROM Student TO Company);\n" \
     | $LBUG $D/kg.lbdb -b
 
@@ -265,9 +270,9 @@ Each run works on a fresh copy of its database with the answer store switched of
 starts without answers. The script writes one record per run and skips the records that exist, so
 a stopped series can be restarted with the same command. Useful options:
 
-- `--queries W12 SM7 SE11`: only these queries (W1–W23 are the paper's workload, SM1–SM10 SemBench's
-  Movie scenario, SE1–SE14 its E-Commerce scenario). Without the option the script runs W1–W21;
-  the queries on images (W22, W23) and SemBench's queries run only when named.
+- `--queries W1 SM7 SE11`: only these queries (W1–W24 are the paper's workload, SM1–SM10 SemBench's
+  Movie scenario, SE1–SE14 its E-Commerce scenario). Without the option the script runs W1–W22;
+  the queries on images (W23, W24) and SemBench's queries run only when named.
 - `--configs default no_path_pruning`: the ablations, each of which switches one optimization off
   (`no_limit_stop`, `no_path_pruning`, `no_join_rewrite`, `no_path_rewrite`, `no_decomposition`,
   `no_batching`, `no_vector_batching`, `no_share_cache`, `pushdown`); a query without the ablation
@@ -292,8 +297,13 @@ OPENROUTER_API_KEY=... python scripts/paper/run_baselines.py --systems lotus flo
 Our runs used lotus-ai 1.2.4, DuckDB 2.0.0 with the FlockMTL extension, and Memgraph, Neo4j and
 iPDB in Docker containers (`scripts/paper/ipdb/Dockerfile` builds iPDB).
 <!-- TODO: versions of Memgraph, Neo4j and FlockMTL; how the containers are started -->
-`scripts/paper/run_bigquery.py` runs the queries on BigQuery's AI functions; it needs a Google Cloud
-project of your own, whose name is set at the top of the script.
+Memgraph's `llm.complete()` raises an error on a `NULL` argument, so the script loads missing values
+into Memgraph as empty strings.
+
+BigQuery runs the queries as graph queries (GQL) over property graphs that are declared on its
+tables, with its AI functions inside the patterns: `scripts/paper/run_bigquery_graph.py`. The
+tables and the same questions in SQL are in `scripts/paper/run_bigquery.py`. Both need a Google
+Cloud project of your own, named in the environment variable `TENTO_BQ_PROJECT`.
 
 ### Tables
 
@@ -309,12 +319,13 @@ answers. <!-- TODO: the script reads ~/lbug_data/paper_eval; say how to point it
 
 | Folder | Runs |
 |---|---|
-| `results/tento/` | Tentō on W1–W23: `<query>-<configuration>-<LLM>-run<k>.json` |
+| `results/tento/` | Tentō on W1–W24: `<query>-<configuration>-<LLM>-run<k>.json` |
 | `results/baselines/results/` | The other systems: `<query>-<system>-<LLM>-run<k>.json` |
-| `results/bigquery/` | BigQuery |
+| `results/bigquery_graph/` | BigQuery, with the queries written as graph queries (the runs that the paper reports) |
+| `results/bigquery/` | BigQuery, earlier runs with the queries written in SQL |
 | `results/sembench_movie/tento/`, `results/sembench_ecomm/tento/` | Tentō on SemBench |
-| `results/reference/` | Reference answers of Claude Opus 5.5 for the queries whose data has no ground truth (W4, W5's years, W12) |
-| `results/export/` | Ground truth that we computed from the data (W15, W21) |
+| `results/reference/` | Reference answers of Claude Opus 5.5 for the queries whose data has no ground truth (W1, W14's years, W21) |
+| `results/export/` | Ground truth that we computed from the data (W5, W9) |
 
 A record of Tentō holds the statements that ran, the settings, the returned tuples, the seconds,
 and the usage that the engine reported (requests, inputs, inputs sent to the LLM after

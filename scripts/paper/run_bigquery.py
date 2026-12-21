@@ -2,7 +2,7 @@
 """Runs the workload's queries on BigQuery's AI functions (AI.IF, AI.GENERATE, AI.AGG, AI.SCORE)
 with Gemini 3.8 Flash, the only test model BigQuery offers (decided 2026-11-12).
 
-The tables are in tento-514600.tento_eval (US), uploaded from ~/lbug_data/paper_eval/export. The
+The tables are in your-project-id.tento_eval (US), uploaded from ~/lbug_data/paper_eval/export. The
 model is pinned with endpoint => 'gemini-3.8-flash'; BigQuery calls it on Vertex AI with the
 caller's credentials (application default credentials). The query cache is off, and each record
 keeps BigQuery's own AI statistics (rows processed, rows answered from its cache, errors).
@@ -35,8 +35,11 @@ from run_baselines import (ATHLETE, DOMESTIC, GENRE, HOW_NEGATIVE, IN_COUNTRY,  
                            LIKED, NEG_OF_MOVIE, NEGATIVE, SERVES_NYC, SQL_FOF_POSTS,
                            SQL_SHYAMALAN, SUMMARY, TWELVE, VANGOGH)
 
-PROJECT = "tento-514600"
-DATASET = "tento-514600.tento_eval"
+# TENTO_BQ_PROJECT names another project with a copy of the dataset (run_bigquery_graph.py
+# --copy-from; user, 2026-12-15: a teammate's project for the runs that the first project's
+# budget could not hold).
+PROJECT = os.environ.get("TENTO_BQ_PROJECT", "your-project-id")
+DATASET = f"{PROJECT}.tento_eval"
 MODEL = "gemini-3.8-flash"
 TIMEOUT_MIN = 120
 PAUSE = 120
@@ -54,28 +57,28 @@ def q(text):
 
 
 QUERIES = {
-    "W1": f"SELECT r.id, AI.IF(({q(NEGATIVE + ' Review: ')}, r.text), {E}) AS negative "
+    "W11": f"SELECT r.id, AI.IF(({q(NEGATIVE + ' Review: ')}, r.text), {E}) AS negative "
           f"{SQL_SHYAMALAN} AND r.text IS NOT NULL",
-    "W2": f"SELECT id, AI.GENERATE(CONCAT({q(GENRE + ' Plot: ')}, plot), {E}).result AS genre "
+    "W12": f"SELECT id, AI.GENERATE(CONCAT({q(GENRE + ' Plot: ')}, plot), {E}).result AS genre "
           "FROM (SELECT * FROM movie WHERE plot IS NOT NULL ORDER BY id LIMIT 500)",
-    "W3": f"SELECT m.title, count(*) AS negative_reviews {SQL_SHYAMALAN} AND r.text IS NOT NULL "
+    "W13": f"SELECT m.title, count(*) AS negative_reviews {SQL_SHYAMALAN} AND r.text IS NOT NULL "
           f"AND AI.IF(({q(NEGATIVE + ' Review: ')}, r.text), {E}) GROUP BY m.title ORDER BY m.title",
-    "W4": f"SELECT DISTINCT po.id {SQL_FOF_POSTS} AND AI.IF(({q(ATHLETE + ' Post: ')}, "
+    "W21": f"SELECT DISTINCT po.id {SQL_FOF_POSTS} AND AI.IF(({q(ATHLETE + ' Post: ')}, "
           f"po.content), {E}) LIMIT 5",
-    "W5": "SELECT id, info.genre, info.year FROM (SELECT id, AI.GENERATE(CONCAT("
+    "W14": "SELECT id, info.genre, info.year FROM (SELECT id, AI.GENERATE(CONCAT("
           f"{q('Give the main genre (one word) and the release year of the movie. Title: ')}, "
           f"title, ' Plot: ', plot), {E}, output_schema => 'genre STRING, year INT64') AS info "
           "FROM (SELECT * FROM movie WHERE plot IS NOT NULL ORDER BY id LIMIT 500))",
-    "W6": f"SELECT m.title, AI.AGG(r.text, {q(SUMMARY)}, {E}) AS summary {SQL_SHYAMALAN} AND "
+    "W15": f"SELECT m.title, AI.AGG(r.text, {q(SUMMARY)}, {E}) AS summary {SQL_SHYAMALAN} AND "
           "r.text IS NOT NULL GROUP BY m.title",
-    "W7": f"SELECT id, AI.SCORE(({q(HOW_NEGATIVE + ' Review: ')}, text), {E}) AS score FROM "
+    "W16": f"SELECT id, AI.SCORE(({q(HOW_NEGATIVE + ' Review: ')}, text), {E}) AS score FROM "
           "review WHERE text IS NOT NULL ORDER BY score DESC LIMIT 5",
-    "W8": f"SELECT m.title, AVG(AI.SCORE(({q(LIKED + ' Review: ')}, r.text), {E})) AS score "
+    "W17": f"SELECT m.title, AVG(AI.SCORE(({q(LIKED + ' Review: ')}, r.text), {E})) AS score "
           f"{SQL_SHYAMALAN} AND r.text IS NOT NULL GROUP BY m.title ORDER BY score DESC",
-    "W10": f"SELECT a.code, c.name FROM airport a JOIN country c ON AI.IF(("
+    "W22": f"SELECT a.code, c.name FROM airport a JOIN country c ON AI.IF(("
            f"{q(IN_COUNTRY + ' IATA code: ')}, a.code, ' Country: ', c.name), {E}) WHERE a.code IN "
            f"({', '.join(q(x) for x in TWELVE)})",
-    "W11": f"SELECT r.id FROM review r JOIN movie m ON m.id = r.movie_id WHERE r.critic = "
+    "W19": f"SELECT r.id FROM review r JOIN movie m ON m.id = r.movie_id WHERE r.critic = "
            f"'James Berardinelli' AND r.text IS NOT NULL AND AI.IF(("
            f"{q(NEG_OF_MOVIE + ' Movie: ')}, m.title, ' Review: ', r.text), {E})",
 }
@@ -90,9 +93,9 @@ def ask(template, *columns):
     return f"AI.IF(({', '.join(items)}), {E})"
 
 
-# W12 and W13 as recursive CTEs, as for iPDB and FlockMTL (run_baselines.recursive_sql; user,
+# W1 and W2 as recursive CTEs, as for iPDB and FlockMTL (run_baselines.recursive_sql; user,
 # 2026-11-13); arrays in place of lists.
-QUERIES["W12"] = (
+QUERIES["W1"] = (
     "WITH RECURSIVE route AS ("
     f"SELECT f.src AS start, f.dst AS last, [f.src, f.dst] AS path, 1 AS hops FROM flight f "
     f"WHERE {ask(SERVES_NYC, 'f.src')} AND {ask(VANGOGH, 'f.dst')} "
@@ -101,7 +104,7 @@ QUERIES["W12"] = (
     f"WHERE r.hops < 3 AND f.dst NOT IN UNNEST(r.path) AND {ask(VANGOGH, 'f.dst')}) "
     "SELECT COUNT(*) AS routes, COUNT(DISTINCT last) AS end_airports, "
     "ARRAY_AGG(DISTINCT last) AS end_codes FROM route")
-QUERIES["W13"] = (
+QUERIES["W2"] = (
     "WITH RECURSIVE reach AS ("
     f"SELECT f.dst AS last, 1 AS hops FROM flight f WHERE f.src = 'HNL' AND "
     f"{ask(DOMESTIC, 'f.src', 'f.dst')} "
@@ -155,15 +158,15 @@ def upload_sembench():
         print(table, client.get_table(f"{DATASET}.{table}").num_rows, "rows")
 
 
-# W7 scores all 83,706 reviews (BigQuery does not stop early); it is run once, separately, at the
+# W16 scores all 83,706 reviews (BigQuery does not stop early); it is run once, separately, at the
 # end of the BigQuery runs.
-DEFAULT_QUERIES = ["W1", "W2", "W3", "W4", "W5", "W6", "W8", "W10", "W11"]
+DEFAULT_QUERIES = ["W11", "W12", "W13", "W21", "W14", "W15", "W17", "W22", "W19"]
 # Queries that BigQuery evaluates on a whole table run once, like the other large queries (user,
-# 2026-11-12): its plan evaluates AI.IF before the join in W3, on all 83,706 reviews instead of the
-# 605 of one director's films (seen 2026-11-12), and W7 scores every review. At ~800 model calls a
-# minute (with many 429s) both reach the two-hour cap. (W4 was in this set until its first run
+# 2026-11-12): its plan evaluates AI.IF before the join in W13, on all 83,706 reviews instead of the
+# 605 of one director's films (seen 2026-11-12), and W16 scores every review. At ~800 model calls a
+# minute (with many 429s) both reach the two-hour cap. (W21 was in this set until its first run
 # finished in 34 minutes: AI.IF runs after the joins there, on 15,445 rows with duplicates.)
-ONCE = {"W3", "W7"}
+ONCE = {"W13", "W16"}
 # SemBench Movie's pair queries, as on the other systems (user, 2026-11-16).
 ONCE |= {"SM5", "SM6", "SM7"}
 

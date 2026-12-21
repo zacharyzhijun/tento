@@ -49,6 +49,9 @@ struct SemanticFilterEstimate {
     // Rows (paths) of the variable-length search the predicate's scan is joined with, if the
     // optimizer will judge the predicate only for the nodes that search reaches.
     std::optional<double> lazyOutputRows;
+    // Extends and joins below the predicate: more of them than where the predicate sits pushed
+    // down means that it was pulled up over joins, which can repeat its inputs.
+    uint32_t numJoinsBelow = 0;
 };
 
 using semantic_filter_estimates_t = std::unordered_map<const Expression*, SemanticFilterEstimate>;
@@ -79,6 +82,26 @@ static bool containsOperator(const LogicalOperator* op,
         }
     }
     return false;
+}
+
+static uint32_t countJoins(const LogicalOperator* op) {
+    uint32_t result = 0;
+    switch (op->getOperatorType()) {
+    case LogicalOperatorType::EXTEND:
+    case LogicalOperatorType::PACKED_EXTEND:
+    case LogicalOperatorType::RECURSIVE_EXTEND:
+    case LogicalOperatorType::HASH_JOIN:
+    case LogicalOperatorType::INTERSECT:
+    case LogicalOperatorType::CROSS_PRODUCT:
+        result = 1;
+        break;
+    default:
+        break;
+    }
+    for (auto i = 0u; i < op->getNumChildren(); ++i) {
+        result += countJoins(op->getChild(i).get());
+    }
+    return result;
 }
 
 // Mirrors isProbeSideQualified in acc_hash_join_optimizer.cpp.
@@ -183,6 +206,9 @@ static void collectSemanticFilters(const LogicalOperator* op, bool semiMaskEnabl
             estimate.inputRows = op->getChild(0)->getCardinality();
             estimate.isLast = path.size() == 1;
             estimate.scan = findNodeScanBelow(op->getChild(0).get());
+            if (estimate.scan == nullptr) {
+                estimate.numJoinsBelow = countJoins(op->getChild(0).get());
+            }
             if (estimate.scan != nullptr && semiMaskEnabled) {
                 estimate.maskSourceRows = getSemiMaskSourceRows(*estimate.scan, path);
             }
@@ -325,11 +351,12 @@ static double estimateNumDistinctValues(double rows, double domain, double numVa
 
 // The distinct inputs a predicate sends to the model where a plan evaluates it (`at`), given where
 // it would sit with every expensive predicate pushed down (`pushedDown`), weighted by what one
-// input costs (`inputCost` for an input of the reference size).
+// input costs (`inputCost` for an input of the reference size). readsOneRel: the predicate reads a
+// single relationship of a fixed pattern (getOnlyRelOfPredicate), so its inputs are edges.
 static double estimateInputCost(const Expression& predicate, const SemanticFilterEstimate& at,
     const SemanticFilterEstimate& pushedDown, const QueryGraphCollection& queryGraphCollection,
     const QueryGraphPlanningInfo& info, const CardinalityEstimator& cardinalityEstimator,
-    double unbatchedInputCost, double inputCost) {
+    double unbatchedInputCost, double inputCost, bool readsOneRel) {
     auto numDistinctFor = [&](const LogicalScanNodeTable& scan, double rows, double domain) {
         const auto& nodeName = scan.getNodeID()->constCast<PropertyExpression>().getVariableName();
         if (isNeverRepeated(queryGraphCollection, nodeName, cardinalityEstimator)) {
@@ -364,6 +391,10 @@ static double estimateInputCost(const Expression& predicate, const SemanticFilte
         // only the nodes that have the pattern's edges can appear.
         inputs = numDistinctFor(*pushedDown.scan, at.inputRows,
             pushedDown.inputRows * connectedFractionOf(*pushedDown.scan));
+    } else if (readsOneRel && at.numJoinsBelow > pushedDown.numJoinsBelow) {
+        // After further joins the rows draw on the edges that reach the predicate pushed down,
+        // right after the extend that reads them, and may repeat them (2026-12-19).
+        inputs = estimateNumDistinct(at.inputRows, pushedDown.inputRows);
     } else {
         // The inputs reaching the predicate after the joins are a subset of those reaching it
         // pushed down.
@@ -443,7 +474,8 @@ static double estimateSemanticCost(const LogicalPlan& plan,
         }
         auto predicateCost = estimateInputCost(*predicate, estimates.at(predicate),
             pushDown.at(predicate), queryGraphCollection, info, cardinalityEstimator,
-            unbatchedInputCost, inputCost);
+            unbatchedInputCost, inputCost,
+            getOnlyRelOfPredicate(queryGraphCollection, info.predicates[idx]) != nullptr);
         auto runtime = getAnswerRuntime(*predicate);
         if (runtime == nullptr) {
             cost += predicateCost;
@@ -481,7 +513,8 @@ std::vector<bool> Planner::chooseSemanticPlacement(const QueryGraphCollection& q
         auto predicate = info.predicates[idx].get();
         return estimateInputCost(*predicate, estimates.at(predicate), pushDown.at(predicate),
             queryGraphCollection, info, cardinalityEstimator, unbatchedInputCost,
-            referenceInputCost);
+            referenceInputCost,
+            getOnlyRelOfPredicate(queryGraphCollection, info.predicates[idx]) != nullptr);
     };
     // Predicates that both extreme plans evaluate in a filter of their own; others stay pushed
     // down.

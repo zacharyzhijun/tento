@@ -28,6 +28,7 @@ public:
         return nextPosToWrite.load(std::memory_order_relaxed) <
                maxElements.load(std::memory_order_relaxed);
     }
+    uint64_t getNumObjects() const { return nextPosToWrite.load(std::memory_order_relaxed); }
 
 private:
     T* getData() const { return reinterpret_cast<T*>(block->getData()); }

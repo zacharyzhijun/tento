@@ -59,7 +59,7 @@ def usage(conn):
 
 
 def posts(args, spec):
-    """The start posts of a query that needs them (W15), computed once per database."""
+    """The start posts of a query that needs them (W5), computed once per database."""
     db = os.path.join(args.work, "posts", spec["db"])
     shutil.rmtree(os.path.dirname(db), ignore_errors=True)
     os.makedirs(os.path.dirname(db))
@@ -86,15 +86,15 @@ def run_one(args, name, spec, config, model, k, commit, extra):
                 execute(conn, macro_statement(m))
         # Each request may take up to 600 s, as for the baselines (LiteLLM's and the usage
         # proxy's timeout): the engine's default of 120 s cut off gemma's slow replies on the
-        # shared REALLMS server ("Failed to read connection"), every time for W12, W14, W18
-        # and W19 (2026-11-13). No OpenRouter run reached 120 s, so earlier runs are unaffected.
+        # shared REALLMS server ("Failed to read connection"), every time for W1, W3, W4
+        # and W10 (2026-11-13). No OpenRouter run reached 120 s, so earlier runs are unaffected.
         # TENTO_MAX_CALLS lowers the cap for test runs (2026-11-18, the SemBench ecomm translations
         # on Haiku); the paper's runs leave it unset.
         settings = ["CALL llm_persistent_cache=false;",
                     f"CALL llm_max_calls={int(os.environ.get('TENTO_MAX_CALLS', 100000))};",
                     "CALL llm_timeout_ms=600000;"]
         settings += spec.get("ablations", {}).get(config, [])
-        # {EXT}: this repository's extensions (W22 loads the vector extension).
+        # {EXT}: this repository's extensions (W23 loads the vector extension).
         for s in settings + spec.get("setup", []):
             execute(conn, s.replace("{EXT}", os.path.join(REPO, "extension")))
         record["settings"] = settings
@@ -165,7 +165,7 @@ def main():
                          {"posts": args.posts})
         write(os.path.join(args.out, f"{name}-{config}-{model}-run{k}.json"), record)
         return
-    # A query that needs functions this engine lacks (W20, W21 before the engine is rebuilt) is
+    # A query that needs functions this engine lacks (W8, W9 before the engine is rebuilt) is
     # skipped without a record, so that a restarted lane does not count it as a failure.
     [r] = execute(ladybug.Connection(ladybug.Database()), "CALL show_functions() RETURN name;")
     have = {row[0].upper() for row in r["rows"]}

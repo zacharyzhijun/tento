@@ -124,6 +124,74 @@ static std::vector<SampledPredicate> collectSampledPredicates(
     return result;
 }
 
+std::shared_ptr<RelExpression> getOnlyRelOfPredicate(
+    const QueryGraphCollection& queryGraphCollection,
+    const std::shared_ptr<Expression>& predicate) {
+    auto subqueryCollector = SubqueryExprCollector();
+    subqueryCollector.visit(predicate);
+    if (subqueryCollector.hasSubquery()) {
+        return nullptr;
+    }
+    auto varNameCollector = DependentVarNameCollector();
+    varNameCollector.visit(predicate);
+    auto varNames = varNameCollector.getVarNames();
+    std::shared_ptr<RelExpression> rel;
+    for (auto& varName : varNames) {
+        for (auto i = 0u; i < queryGraphCollection.getNumQueryGraphs(); ++i) {
+            auto queryGraph = queryGraphCollection.getQueryGraph(i);
+            if (!queryGraph->containsQueryRel(varName)) {
+                continue;
+            }
+            if (rel != nullptr) {
+                return nullptr;
+            }
+            rel = queryGraph->getQueryRel(varName);
+        }
+    }
+    if (rel == nullptr || rel->getRelType() != QueryRelType::NON_RECURSIVE || rel->isEmpty() ||
+        rel->getSrcNode() == nullptr || rel->getDstNode() == nullptr) {
+        return nullptr;
+    }
+    for (auto& varName : varNames) {
+        if (varName == rel->getUniqueName()) {
+            continue;
+        }
+        // In a directed pattern the two nodes of the relationship are the stored source and
+        // destination of each of its edges, so an edge decides the input.
+        if (rel->getDirectionType() != RelDirectionType::SINGLE || rel->isSelfLoop() ||
+            (varName != rel->getSrcNode()->getUniqueName() &&
+                varName != rel->getDstNode()->getUniqueName())) {
+            return nullptr;
+        }
+    }
+    return rel;
+}
+
+namespace {
+
+// A WHERE predicate to sample over edges: it calls an expensive function and reads only `rel`
+// (see getOnlyRelOfPredicate).
+struct SampledRelPredicate {
+    std::shared_ptr<RelExpression> rel;
+    std::shared_ptr<Expression> predicate;
+};
+
+} // namespace
+
+static std::vector<SampledRelPredicate> collectSampledRelPredicates(
+    const QueryGraphCollection& queryGraphCollection, const expression_vector& predicates) {
+    std::vector<SampledRelPredicate> result;
+    for (auto& predicate : predicates) {
+        if (!ExpressionVisitor::isExpensive(*predicate)) {
+            continue;
+        }
+        if (auto rel = getOnlyRelOfPredicate(queryGraphCollection, predicate)) {
+            result.push_back(SampledRelPredicate{std::move(rel), predicate});
+        }
+    }
+    return result;
+}
+
 // The first llm() call in a predicate, if any.
 static const ScalarFunctionExpression* findLlmCall(const Expression& expression) {
     if (expression.expressionType == ExpressionType::FUNCTION) {
@@ -153,9 +221,11 @@ static std::pair<double, double> wilsonInterval(uint64_t passed, uint64_t judged
 
 // The model's estimate of the fraction of rows passing a rare predicate (see
 // function::llm::estimateSelectivity).
-static std::optional<double> askSelectivity(const SampledPredicate& sampled,
-    const std::string& tables, uint64_t numRows) {
-    auto call = findLlmCall(*sampled.predicate);
+// `rows` says what the rows are: "nodes" or "relationships".
+static std::optional<double> askSelectivity(const std::shared_ptr<Expression>& predicate,
+    const expression_vector& conditions, const std::string& rows, const std::string& tables,
+    uint64_t numRows) {
+    auto call = findLlmCall(*predicate);
     if (call == nullptr) {
         return std::nullopt;
     }
@@ -163,23 +233,89 @@ static std::optional<double> askSelectivity(const SampledPredicate& sampled,
     if (runtime == nullptr) {
         return std::nullopt;
     }
-    auto description = "nodes of " + tables + "; the question is asked with ";
+    auto description = rows + " of " + tables + "; the question is asked with ";
     for (auto i = 2u; i < call->getNumChildren(); ++i) {
         description += (i > 2 ? ", " : "") + call->getChild(i)->toString();
     }
     description += " as its input" + std::string(call->getNumChildren() > 3 ? "s" : "");
-    if (sampled.predicate.get() != call) {
-        description += ", and the row is kept if " + sampled.predicate->toString() + " holds";
+    if (predicate.get() != call) {
+        description += ", and the row is kept if " + predicate->toString() + " holds";
     }
-    if (!sampled.conditions.empty()) {
+    if (!conditions.empty()) {
         description += "; only rows with ";
-        for (auto i = 0u; i < sampled.conditions.size(); ++i) {
-            description += (i > 0 ? " AND " : "") + sampled.conditions[i]->toString();
+        for (auto i = 0u; i < conditions.size(); ++i) {
+            description += (i > 0 ? " AND " : "") + conditions[i]->toString();
         }
         description += " are considered";
     }
     return function::llm::estimateSelectivity(runtime->getConfig(),
         runtime->getPrompt().instruction, description, numRows);
+}
+
+// A sample in which at most this many inputs pass is extended, up to MAX_SAMPLE_FACTOR times the
+// samples, and then the model is asked.
+static constexpr uint64_t RARE_PASSES = 1;
+static constexpr uint64_t MAX_SAMPLE_FACTOR = 4;
+
+// Completes `estimate` from a first sample of numJudged inputs of which numPassed passed.
+// more(n) judges up to n more inputs and returns how many it judged and how many of them passed;
+// askModel() is the model's own estimate of the selectivity, if it gives one. False if nothing
+// was judged.
+template<typename More, typename AskModel>
+static bool estimateFromSample(main::SemanticSelectivityEstimate& estimate, uint64_t numJudged,
+    uint64_t numPassed, uint64_t numSamples, uint64_t numRows, bool mayAskModel, More&& more,
+    AskModel&& askModel) {
+    // Too few passes to tell a rare predicate from a very rare one: extend the sample, doubling
+    // it.
+    while (numPassed <= RARE_PASSES && numJudged > 0 &&
+           numJudged < MAX_SAMPLE_FACTOR * numSamples) {
+        auto [judged, passed] = more(
+            std::min<uint64_t>(numJudged, MAX_SAMPLE_FACTOR * numSamples - numJudged));
+        if (judged == 0) {
+            break;
+        }
+        numJudged += judged;
+        numPassed += passed;
+    }
+    if (numJudged == 0) {
+        return false;
+    }
+    estimate.numPassed = numPassed;
+    estimate.numJudged = numJudged;
+    // Half a pass on top, so that no pass in the sample does not mean "never".
+    estimate.selectivity =
+        (static_cast<double>(numPassed) + 0.5) / (static_cast<double>(numJudged) + 1.0);
+    if (numPassed <= RARE_PASSES && numJudged < numRows && mayAskModel) {
+        // The model may know how rare the condition is; its answer may only move the estimate
+        // within what the sample allows.
+        estimate.modelEstimate = askModel();
+        if (estimate.modelEstimate.has_value()) {
+            auto [low, high] = wilsonInterval(numPassed, numJudged);
+            estimate.selectivity = std::clamp(estimate.modelEstimate.value(),
+                std::max(low, 0.5 / static_cast<double>(numRows)), high);
+        }
+    }
+    return true;
+}
+
+// Records what a lookup sample found (function::llm::LlmAnswerProbe): the share of its inputs
+// whose answers are already known, and how long the inputs are (G2).
+static void recordAnswerProbe(const function::llm::LlmAnswerProbe& probe,
+    const Expression& predicate, const std::string& key, CardinalityEstimator& cardinalityEstimator,
+    main::Database* database) {
+    if (probe.getNumInputs() == 0) {
+        return;
+    }
+    const auto numInputs = static_cast<double>(probe.getNumInputs());
+    cardinalityEstimator.setAnsweredFraction(predicate,
+        static_cast<double>(probe.getNumAnswered()) / numInputs);
+    static constexpr double CHARS_PER_TOKEN = 4;
+    const auto tokens = static_cast<double>(probe.getNumInputChars()) / numInputs / CHARS_PER_TOKEN;
+    cardinalityEstimator.setInputTokens(predicate, tokens);
+    if (auto stored = database->getSemanticSelectivity(key)) {
+        stored->inputTokens = tokens;
+        database->setSemanticSelectivity(key, *stored);
+    }
 }
 
 // The cost model needs the share of rows a semantic predicate keeps: it decides how many rows the
@@ -195,6 +331,11 @@ static std::optional<double> askSelectivity(const SampledPredicate& sampled,
 // uses for the number of paths. For WHERE predicates, a second sample of nodes is only looked up
 // (function::llm::LlmAnswerProbe): the share of them whose answers are already known, e.g. from an
 // earlier query, makes the predicate that much cheaper.
+//
+// A WHERE predicate that reads a single relationship of a fixed pattern is sampled the same way
+// over edges (2026-12-19, see processor::EdgeSampler): 32 edges for the selectivity, and a second
+// sample that is only looked up. Cheap predicates on the relationship or its nodes do not narrow
+// this sample.
 void Planner::estimateSemanticSelectivities(const QueryGraphCollection& queryGraphCollection,
     const expression_vector& predicates) {
     const auto config = clientContext->getClientConfig();
@@ -203,10 +344,11 @@ void Planner::estimateSemanticSelectivities(const QueryGraphCollection& queryGra
         return;
     }
     auto sampledPredicates = collectSampledPredicates(queryGraphCollection, predicates);
+    auto sampledRelPredicates = collectSampledRelPredicates(queryGraphCollection, predicates);
     // With a single node and a single such predicate no plan choice depends on the estimate.
     auto numExpensive = std::count_if(predicates.begin(), predicates.end(),
         [](const auto& predicate) { return ExpressionVisitor::isExpensive(*predicate); });
-    if (sampledPredicates.empty() ||
+    if ((sampledPredicates.empty() && sampledRelPredicates.empty()) ||
         (numExpensive == 1 && queryGraphCollection.getNumQueryGraphs() == 1 &&
             queryGraphCollection.getQueryGraph(0)->getNumQueryNodes() == 1 &&
             queryGraphCollection.getQueryGraph(0)->getNumQueryRels() == 0)) {
@@ -247,10 +389,6 @@ void Planner::estimateSemanticSelectivities(const QueryGraphCollection& queryGra
             continue;
         }
     }
-    // A sample in which at most this many nodes pass is extended, up to MAX_SAMPLE_FACTOR times
-    // the samples, and then the model is asked.
-    static constexpr uint64_t RARE_PASSES = 1;
-    static constexpr uint64_t MAX_SAMPLE_FACTOR = 4;
     auto database = clientContext->getDatabase();
     auto storageManager = storage::StorageManager::Get(*clientContext);
     auto transaction = transaction::Transaction::Get(*clientContext);
@@ -299,38 +437,19 @@ void Planner::estimateSemanticSelectivities(const QueryGraphCollection& queryGra
                     auto numJudged = nodeIDs.size();
                     auto numPassed = processor::judgeNodePredicate(clientContext, node,
                         sampled.predicate, nodeIDs);
-                    // Too few passes to tell a rare predicate from a very rare one: extend the
-                    // sample, doubling it.
-                    while (numPassed <= RARE_PASSES && numJudged > 0 &&
-                           numJudged < MAX_SAMPLE_FACTOR * numSamples) {
-                        auto more = sampler.next(std::min<uint64_t>(numJudged,
-                            MAX_SAMPLE_FACTOR * numSamples - numJudged));
-                        if (more.empty()) {
-                            break;
-                        }
-                        numJudged += more.size();
-                        numPassed += processor::judgeNodePredicate(clientContext, node,
-                            sampled.predicate, more);
-                    }
-                    if (numJudged == 0) {
+                    auto more = [&](uint64_t n) {
+                        auto moreIDs = sampler.next(n);
+                        return std::pair<uint64_t, uint64_t>{moreIDs.size(),
+                            processor::judgeNodePredicate(clientContext, node, sampled.predicate,
+                                moreIDs)};
+                    };
+                    auto askModel = [&]() {
+                        return askSelectivity(sampled.predicate, sampled.conditions, "nodes",
+                            estimate.tables, numRows);
+                    };
+                    if (!estimateFromSample(estimate, numJudged, numPassed, numSamples, numRows,
+                            config->semanticSelectivityAskModel, more, askModel)) {
                         continue;
-                    }
-                    estimate.numPassed = numPassed;
-                    estimate.numJudged = numJudged;
-                    // Half a pass on top, so that no pass in the sample does not mean "never".
-                    estimate.selectivity = (static_cast<double>(numPassed) + 0.5) /
-                                           (static_cast<double>(numJudged) + 1.0);
-                    if (numPassed <= RARE_PASSES && numJudged < numRows &&
-                        config->semanticSelectivityAskModel) {
-                        // The model may know how rare the condition is; its answer may only move
-                        // the estimate within what the sample allows.
-                        estimate.modelEstimate =
-                            askSelectivity(sampled, estimate.tables, numRows);
-                        if (estimate.modelEstimate.has_value()) {
-                            auto [low, high] = wilsonInterval(numPassed, numJudged);
-                            estimate.selectivity = std::clamp(estimate.modelEstimate.value(),
-                                std::max(low, 0.5 / static_cast<double>(numRows)), high);
-                        }
                     }
                 } catch (std::exception&) {
                     // E.g. the model cannot be reached; the query reports that itself when it runs.
@@ -351,20 +470,64 @@ void Planner::estimateSemanticSelectivities(const QueryGraphCollection& queryGra
             auto nodeIDs = sampler.next(MAX_SAMPLE_FACTOR * numSamples);
             auto probe = function::llm::LlmAnswerProbe();
             processor::judgeNodePredicate(clientContext, node, sampled.predicate, nodeIDs);
-            if (probe.getNumInputs() > 0) {
-                const auto numInputs = static_cast<double>(probe.getNumInputs());
-                cardinalityEstimator.setAnsweredFraction(*sampled.predicate,
-                    static_cast<double>(probe.getNumAnswered()) / numInputs);
-                // The same inputs measure how long the predicate's inputs are (G2).
-                static constexpr double CHARS_PER_TOKEN = 4;
-                const auto tokens =
-                    static_cast<double>(probe.getNumInputChars()) / numInputs / CHARS_PER_TOKEN;
-                cardinalityEstimator.setInputTokens(*sampled.predicate, tokens);
-                if (auto stored = database->getSemanticSelectivity(key)) {
-                    stored->inputTokens = tokens;
-                    database->setSemanticSelectivity(key, *stored);
-                }
+            recordAnswerProbe(probe, *sampled.predicate, key, cardinalityEstimator, database);
+        } catch (std::exception&) {
+            continue;
+        }
+    }
+    for (auto& sampled : sampledRelPredicates) {
+        auto& rel = *sampled.rel;
+        auto estimate = main::SemanticSelectivityEstimate{};
+        estimate.predicate = sampled.predicate->toString();
+        std::string key;
+        uint64_t numRows = 0;
+        try {
+            auto sampler = processor::EdgeSampler(clientContext, rel);
+            if (!sampler.isValid()) {
+                continue;
             }
+            estimate.tables = sampler.getTablesString();
+            numRows = sampler.getNumEdges();
+            key = estimate.predicate + "||" + estimate.tables + "|" + std::to_string(numSamples) +
+                  "|" + std::to_string(config->semanticSelectivityAskModel);
+            if (!cardinalityEstimator.getSemanticSelectivity(*sampled.predicate).has_value()) {
+                auto cached = database->getSemanticSelectivity(key);
+                if (!cached.has_value()) {
+                    sampler.setSeed(stableHash(key));
+                    auto more = [&](uint64_t n) {
+                        auto edges = sampler.next(n);
+                        return std::pair<uint64_t, uint64_t>{edges.size(),
+                            processor::judgeRelPredicate(clientContext, rel, sampled.predicate,
+                                sampler.getGraph(), edges)};
+                    };
+                    auto askModel = [&]() {
+                        return askSelectivity(sampled.predicate, {}, "relationships",
+                            estimate.tables, numRows);
+                    };
+                    auto [numJudged, numPassed] = more(numSamples);
+                    if (!estimateFromSample(estimate, numJudged, numPassed, numSamples, numRows,
+                            config->semanticSelectivityAskModel, more, askModel)) {
+                        continue;
+                    }
+                    database->setSemanticSelectivity(key, estimate);
+                    cached = estimate;
+                }
+                cardinalityEstimator.setSemanticSelectivity(*sampled.predicate,
+                    cached->selectivity);
+            }
+        } catch (std::exception&) {
+            // E.g. the model cannot be reached; the query reports that itself when it runs.
+            continue;
+        }
+        // Another sample than the one above, whose answers are always known after it.
+        try {
+            auto sampler = processor::EdgeSampler(clientContext, rel);
+            sampler.setSeed(stableHash(key + "|answered"));
+            auto edges = sampler.next(MAX_SAMPLE_FACTOR * numSamples);
+            auto probe = function::llm::LlmAnswerProbe();
+            processor::judgeRelPredicate(clientContext, rel, sampled.predicate, sampler.getGraph(),
+                edges);
+            recordAnswerProbe(probe, *sampled.predicate, key, cardinalityEstimator, database);
         } catch (std::exception&) {
             continue;
         }

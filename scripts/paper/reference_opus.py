@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Reference answers from Claude Opus 5.5 for the queries whose data has no ground truth: W4 (the
-posts that any system returned), W5's release years (500 movies) and W12 (the routes themselves).
+"""Reference answers from Claude Opus 5.5 for the queries whose data has no ground truth: W21 (the
+posts that any system returned), W14's release years (500 movies) and W1 (the routes themselves).
 Decided 2026-11-12: Opus answers one row per request (llm_batch_size = 1), so that no batch context
 can sway an answer; the other optimizations of the engine do not change answers and stay on.
 
 Each part writes <out>/<part>.json with the statement, the rows, the usage and the time.
-W4 is incremental: it asks only about posts not judged yet, so it can run again once more systems
-have run W4, and it merges the answers into W4.json.
+W21 is incremental: it asks only about posts not judged yet, so it can run again once more systems
+have run W21, and it merges the answers into W21.json.
 
 Usage:
-    OPENROUTER_API_KEY=... python3 scripts/paper/reference_opus.py --parts W5_year W12 W4
+    OPENROUTER_API_KEY=... python3 scripts/paper/reference_opus.py --parts W14_year W1 W21
 """
 import argparse
 import glob
@@ -29,28 +29,29 @@ ATHLETE = "Does the post {{post.content}} mention an athlete (a sports player)? 
 
 
 def statement(part, posts=None):
-    if part == "W5_year":
+    if part == "W14_year":
         return ("semantic_movies.lbdb",
                 "MATCH (m:Movie) WHERE m.plot IS NOT NULL WITH m ORDER BY m.id LIMIT 500 "
                 "RETURN m.id, llm('o55', 'Give the release {year INT64} of the movie {{m.title}} "
                 "with the plot {{m.plot}}') AS year;")
-    if part == "W12":
-        [q] = WORKLOAD["W12"]["query"]
-        return WORKLOAD["W12"]["db"], q.replace("{M}", "o55")
-    if part == "W4":
+    if part == "W1":
+        [q] = WORKLOAD["W1"]["query"]
+        return WORKLOAD["W1"]["db"], q.replace("{M}", "o55")
+    if part == "W21":
         return ("ldbc.lbdb", f"MATCH (post:Post) WHERE post.id IN [{', '.join(map(str, posts))}] "
                 f"RETURN post.id, llm('o55', '{ATHLETE}') AS athlete;")
     raise ValueError(part)
 
 
-def returned_w4_posts():
-    """Every post id that any run of any system returned for W4."""
+def returned_w21_posts():
+    """Every post id that any run of any system returned for W21."""
     ids = set()
-    for f in glob.glob(f"{E}/tento/W4-*.json"):
+    for f in glob.glob(f"{E}/tento/W21-*.json"):
         d = json.load(open(f))
         if "results" in d:
             ids |= {row[0] for row in d["results"][-1][-1]["rows"]}
-    for f in glob.glob(f"{E}/baselines/results/W4-*.json") + glob.glob(f"{E}/bigquery/W4-*.json"):
+    for f in (glob.glob(f"{E}/baselines/results/W21-*.json") + glob.glob(f"{E}/bigquery/W21-*.json")
+              + glob.glob(f"{E}/bigquery_graph/W21-*.json")):
         ids |= {row[0] for row in json.load(open(f)).get("rows") or []}
     return sorted(ids)
 
@@ -59,11 +60,11 @@ def run(args, part):
     path = os.path.join(args.out, f"{part}.json")
     old = json.load(open(path)) if os.path.exists(path) else None
     posts = None
-    if part == "W4":
+    if part == "W21":
         judged = {row[0] for row in (old or {}).get("rows", [])}
-        posts = [p for p in returned_w4_posts() if p not in judged]
+        posts = [p for p in returned_w21_posts() if p not in judged]
         if not posts:
-            print("W4: no new posts")
+            print("W21: no new posts")
             return
     elif old:
         print(f"{part}: done already")
@@ -84,7 +85,7 @@ def run(args, part):
     record = {"part": part, "statement": stmt, "rows": r["rows"],
               "seconds": round(time.time() - start, 2), "usage": usage(conn)}
     shutil.rmtree(work, ignore_errors=True)
-    if part == "W4" and old:  # merge with the posts judged before
+    if part == "W21" and old:  # merge with the posts judged before
         record["rows"] = old["rows"] + record["rows"]
         record["usage"] = [old["usage"], record["usage"]]
     with open(path, "w") as f:
@@ -96,8 +97,8 @@ def run(args, part):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--parts", nargs="+", default=["W5_year", "W12", "W4"],
-                        choices=["W5_year", "W12", "W4"])
+    parser.add_argument("--parts", nargs="+", default=["W14_year", "W1", "W21"],
+                        choices=["W14_year", "W1", "W21"])
     parser.add_argument("--data", default=os.path.expanduser("~/lbug_data/demo"))
     parser.add_argument("--out", default=f"{E}/reference")
     args = parser.parse_args()

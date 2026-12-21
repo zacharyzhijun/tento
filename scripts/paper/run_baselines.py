@@ -23,7 +23,7 @@ import urllib.request
 
 DATA = os.path.expanduser("~/lbug_data/paper_eval/baselines/data.duckdb")
 EXPORT = os.path.expanduser("~/lbug_data/paper_eval/export")
-# The flights, for FlockMTL's recursive W12 and W13: a file of their own, since the main file was
+# The flights, for FlockMTL's recursive W1 and W2: a file of their own, since the main file was
 # in use by running baselines when these queries were added (2026-11-13).
 GRAPH_DATA = os.path.expanduser("~/lbug_data/paper_eval/baselines/graph.duckdb")
 
@@ -53,9 +53,9 @@ from sembench_movie import ANT_MAN as SB_ANT_MAN, OPPOSITE as SB_OPPOSITE  # noq
 from sembench_movie import POSITIVE as SB_POSITIVE, REVIEW2 as SB_REVIEW2  # noqa: E402
 from sembench_movie import RUBRIC as SB_RUBRIC, SAME as SB_SAME, TAKEN as SB_TAKEN  # noqa: E402
 NUMBER_ONLY = " Answer with the number only."
-# Images (W22, W23; SemBench's ecomm sample sf500, ~/lbug_data/ecomm_sf500/products.json with each
+# Images (W23, W24; SemBench's ecomm sample sf500, ~/lbug_data/ecomm_sf500/products.json with each
 # product's image file; user, 2026-11-18: it replaces fashion500, our own sample of 497 products), with
-# the questions of Tentō's W22 and W23.
+# the questions of Tentō's W23 and W24.
 # FASHION_PRODUCTS_TEST: a smaller products file for test runs of the code (2026-11-18).
 FASHION_PRODUCTS = (os.environ.get("FASHION_PRODUCTS_TEST")
                     or os.path.expanduser("~/lbug_data/ecomm_sf500/products.json"))
@@ -71,7 +71,7 @@ FASHION_SQL = f"read_json('{FASHION_PRODUCTS}')"
 FITS_COL = "The image fits the description given by this title and this description."
 SAME_OBJECT_COL = SAME_OBJECT.replace(" {} {}", "")
 
-# SemBench E-Commerce (user, 2026-11-18: SemBench's sample sf500, the products of W22 and W23;
+# SemBench E-Commerce (user, 2026-11-18: SemBench's sample sf500, the products of W23 and W24;
 # Tentō, LOTUS and FlockMTL only, on Gemini). The questions are Tentō's (workload.SEMBENCH_ECOMM,
 # SemBench's BigQuery prompts), taken from its queries so that every system gets the same words:
 # LOTUS with its column placeholders in their place, FlockMTL with the inputs as named context
@@ -109,7 +109,7 @@ def flock_question(prompt):
     text = re.sub(r"The product description is as follows:\s*", "", text)
     text = re.sub(r"\s+", " ", text).strip().rstrip(":").rstrip()
     return text if text.endswith((".", "?")) else text + "."
-# The graph queries (W12, W13, W18), which only the graph databases run.
+# The graph queries (W1, W2, W4), which only the graph databases run.
 VANGOGH = ("Is the city served by the airport with IATA code {} in Europe, and does a museum or "
            "gallery in that city exhibit works by Vincent van Gogh?")
 SERVES_NYC = "Does the airport with IATA code {} serve New York City?"
@@ -117,7 +117,7 @@ DOMESTIC = ("Is the flight from the airport with IATA code {} to the airport wit
             "domestic flight within the United States, i.e. are both of its airports in the "
             "United States?")
 # The same questions with the codes as context columns (FlockMTL passes data apart from the
-# prompt, as for W10).
+# prompt, as for W22).
 VANGOGH_COL = VANGOGH.replace("with IATA code {}", "with this IATA code")
 SERVES_NYC_COL = SERVES_NYC.replace("with IATA code {}", "with this IATA code")
 DOMESTIC_COL = DOMESTIC.replace("from the airport with IATA code {} to the airport with IATA "
@@ -126,30 +126,34 @@ DOMESTIC_COL = DOMESTIC.replace("from the airport with IATA code {} to the airpo
 
 
 def recursive_sql(nyc, vangogh, domestic):
-    """W12 and W13 as recursive CTEs, for iPDB and FlockMTL (BigQuery's are in run_bigquery.py;
+    """W1 and W2 as recursive CTEs, for iPDB and FlockMTL (BigQuery's are in run_bigquery.py;
     user, 2026-11-13), given each system's semantic predicate on the flight f: nyc on f.src,
     vangogh on f.dst, domestic on both. A row of route is a route of one to three flights from an
     airport that serves New York City, each airport after the start passing vangogh; the path list
-    keeps it acyclic, as Tentō's ACYCLIC. W13, like Tentō's, has no such condition.
+    keeps it acyclic, as Tentō's ACYCLIC. W2, like Tentō's, has no such condition.
     The recursive part names flight before the CTE: with the CTE first, iPDB's split of a semantic
     predicate over a join fails to bind (INTERNAL Error, inequal types; tested 2026-11-13)."""
-    w12 = ("WITH RECURSIVE route(start, last, path, hops) AS ("
+    w1 = ("WITH RECURSIVE route(start, last, path, hops) AS ("
            f"SELECT f.src, f.dst, [f.src, f.dst], 1 FROM flight f WHERE {nyc} AND {vangogh} "
            "UNION ALL SELECT r.start, f.dst, list_append(r.path, f.dst), r.hops + 1 "
            "FROM flight f JOIN route r ON f.src = r.last "
            f"WHERE r.hops < 3 AND NOT list_contains(r.path, f.dst) AND {vangogh}) "
            "SELECT count(*) AS routes, count(DISTINCT last) AS end_airports, "
            "list(DISTINCT last) AS end_codes FROM route")
-    w13 = ("WITH RECURSIVE reach(last, hops) AS ("
+    w2 = ("WITH RECURSIVE reach(last, hops) AS ("
            f"SELECT f.dst, 1 FROM flight f WHERE f.src = 'HNL' AND {domestic} "
            "UNION ALL SELECT f.dst, r.hops + 1 FROM flight f JOIN reach r ON f.src = r.last "
            f"WHERE r.hops < 2 AND {domestic}) SELECT DISTINCT last AS code FROM reach")
-    return {"W12": w12, "W13": w13}
+    return {"W1": w1, "W2": w2}
 COUNTRY_OF = "In which country is the airport with IATA code {}? Answer with the country name only."
 
 SQL_SHYAMALAN = ("FROM person p JOIN worked_on w ON w.person_id = p.id JOIN movie m ON "
                  "m.id = w.movie_id JOIN review r ON r.movie_id = m.id WHERE "
                  "p.name = 'Shyamalan, M. Night' AND w.role = 'director'")
+# W20: the credits of the first 50 movies by id.
+SQL_CREDITS_50 = ("FROM (SELECT * FROM movie ORDER BY id LIMIT 50) m JOIN worked_on w ON "
+                  "w.movie_id = m.id JOIN person p ON p.id = w.person_id")
+BEHIND = "Is this role a job behind the camera?"
 SQL_FOF_POSTS = (
     "FROM ldbc_person p JOIN (SELECT src AS a, dst AS b FROM ldbc_knows UNION ALL SELECT dst, src "
     "FROM ldbc_knows) k1 ON k1.a = p.id JOIN (SELECT src AS a, dst AS b FROM ldbc_knows UNION ALL "
@@ -188,62 +192,67 @@ def lotus_queries():
         con.close()
         return out
 
-    def w1():
-        d = df(f"SELECT r.id, r.text {SQL_SHYAMALAN}").dropna(subset=["text"])
+    def w11():
+        d = df(f"SELECT r.id, r.text {SQL_SHYAMALAN}")
         out = d.sem_filter("{text}: " + NEGATIVE, return_all=True, suffix="negative")
         return out[["id", "negative"]].values.tolist()
 
-    def w2():
+    def w12():
         d = df("SELECT id, plot FROM movie WHERE plot IS NOT NULL ORDER BY id LIMIT 500")
         out = d.sem_map(GENRE + " Plot: {plot}", suffix="genre")
         return out[["id", "genre"]].values.tolist()
 
-    def w3():
-        d = df(f"SELECT m.title, r.text {SQL_SHYAMALAN}").dropna(subset=["text"])
+    def w13():
+        d = df(f"SELECT m.title, r.text {SQL_SHYAMALAN}")
         out = d.sem_filter("{text}: " + NEGATIVE)
         return out.groupby("title").size().reset_index().values.tolist()
 
-    def w4():
+    def w21():
         d = df(f"SELECT DISTINCT po.id, po.content {SQL_FOF_POSTS}")
         out = d.sem_filter("{content}: " + ATHLETE)
         return out.head(5)[["id"]].values.tolist()
 
-    def w5():
+    def w14():
         d = df("SELECT id, title, plot FROM movie WHERE plot IS NOT NULL ORDER BY id LIMIT 500")
         out = d.sem_extract(["title", "plot"], {"genre": "the main genre of the movie (one word)",
                                                 "year": "the release year of the movie"})
         return out[["id", "genre", "year"]].values.tolist()
 
-    def w6():
-        d = df(f"SELECT m.title, r.text {SQL_SHYAMALAN}").dropna(subset=["text"])
+    def w15():
+        d = df(f"SELECT m.title, r.text {SQL_SHYAMALAN}")
         out = d.sem_agg(SUMMARY + " Reviews: {text}", group_by=["title"])
         return out.values.tolist()
 
-    def w7():
+    def w16():
         # The large query: every review is scored (LOTUS sends one request per row), then sorted.
         d = df("SELECT id, text FROM review WHERE text IS NOT NULL")
         out = d.sem_map(HOW_NEGATIVE + " Review: {text}", suffix="score")
         out["score"] = out["score"].map(lambda s: parse_int(s, 1, 10))
         return out.sort_values("score", ascending=False).head(5)[["id", "score"]].values.tolist()
 
-    def w8():
+    def w17():
         d = df(f"SELECT m.title, r.text {SQL_SHYAMALAN}").dropna(subset=["text"])
         out = d.sem_map(LIKED + " Review: {text}", suffix="score")
         out["score"] = out["score"].map(lambda s: parse_int(s, 1, 5))
         return out.groupby("title")["score"].mean().reset_index().values.tolist()
 
-    def w10():
+    def w22():
         a = df(f"SELECT code FROM airport WHERE code IN {tuple(TWELVE)}")
         c = df("SELECT name FROM country")
         out = a.sem_join(c, "The airport with IATA code {code:left} is located in the country "
                             "{name:right}")
         return out[["code", "name"]].values.tolist()
 
-    def w11():
+    def w19():
         d = df("SELECT r.id, r.text, m.title FROM review r JOIN movie m ON m.id = r.movie_id "
-               "WHERE r.critic = 'James Berardinelli'").dropna(subset=["text"])
+               "WHERE r.critic = 'James Berardinelli'")
         out = d.sem_filter("The review {text} of the movie {title}: " + NEG_OF_MOVIE)
         return out[["id"]].values.tolist()
+
+    def w20():
+        d = df(f"SELECT m.title, w.role {SQL_CREDITS_50}")
+        out = d.sem_filter("Is {role} a job behind the camera?")
+        return out[["title", "role"]].values.tolist()
 
     # SemBench Movie on SemBench's Reviews table as it is (its 2,000 rows, duplicates included),
     # with SemBench's prompts; a LIMIT is applied after the semantic operator, as in SemBench's
@@ -273,11 +282,11 @@ def lotus_queries():
         labels = out["positive"].map(lambda v: "POSITIVE" if v else "NEGATIVE")
         return labels.value_counts().reset_index().values.tolist()
 
-    # Images (user, 2026-11-16: LOTUS W22 and W23 for Table 3), written as SemBench's own LOTUS
+    # Images (user, 2026-11-16: LOTUS W23 and W24 for Table 3), written as SemBench's own LOTUS
     # code for ecomm Q8 and Q9 (files/ecomm/queries/dialects/lotus/q8.py, q9.py), on sf500:
     # the image files as an ImageArray (LOTUS sends each as an image) and a sem_join, one request
-    # per pair, with no index. W22: the 10 descriptions of 2,000 characters or more against the
-    # 500 images (5,000 pairs). W23: the 28 products of the filter against themselves (784 pairs,
+    # per pair, with no index. W23: the 10 descriptions of 2,000 characters or more against the
+    # 500 images (5,000 pairs). W24: the 28 products of the filter against themselves (784 pairs,
     # pairs of a product with itself removed afterwards, as in SemBench's q9.py).
     def fashion():
         return pd.DataFrame(json.load(open(FASHION_PRODUCTS)))
@@ -288,13 +297,13 @@ def lotus_queries():
         out["image"] = ImageArray(out["image"])
         return out
 
-    def w22():
+    def w23():
         p = fashion()
         d = p[p["description"].str.len() >= 2000][["id", "title", "description"]]
         out = d.sem_join(images(p), FITS.format("{image}", "{title}", "{description}"))
         return out[["id:left", "id:right"]].values.tolist()
 
-    def w23():
+    def w24():
         p = fashion()
         p = p[p["base_colour"].isin(SIMPLE_COLOURS) & (p["colour1"] == "") & (p["colour2"] == "")
               & (p["price"] < 800)]
@@ -416,13 +425,13 @@ def lotus_queries():
         "SM10": lambda: sm_scores(sb()).groupby("id")["score"].mean().reset_index()
         .values.tolist(),
     }
-    return {"W1": w1, "W2": w2, "W3": w3, "W4": w4, "W5": w5, "W6": w6, "W7": w7, "W8": w8,
-            "W10": w10, "W11": w11, "W22": w22, "W23": w23, **sm, **se}
+    return {"W11": w11, "W12": w12, "W13": w13, "W21": w21, "W14": w14, "W15": w15, "W16": w16, "W17": w17,
+            "W22": w22, "W19": w19, "W20": w20, "W23": w23, "W24": w24, **sm, **se}
 
 
 # ------------------------------------------------------------------------------------ FlockMTL
 
-# FlockMTL's W7, W12 and W13 go straight to OpenRouter and are counted by FlockMTL's own
+# FlockMTL's W16, W1 and W2 go straight to OpenRouter and are counted by FlockMTL's own
 # statistics, flock_get_metrics() (user, 2026-11-14). FlockMTL puts 4 rows in a request
 # (DEFAULT_MAX_BATCH_SIZE) and sends the requests of a DuckDB vector at once, so a vector of up to
 # 2,048 rows becomes some 500 concurrent HTTP/1.1 connections to the proxy. On these queries
@@ -432,10 +441,10 @@ def lotus_queries():
 # local asyncio server. Without the proxy there is no retry of a failed or empty reply, and
 # Gemini 3.8 Flash is kept under OpenRouter's limit by FlockMTL's own rate limiter (model
 # argument rate_limit, requests a minute) at the proxy's rate.
-# W22 and W23 (user, 2026-11-16): FlockMTL sends 4 pairs with 8 full-size images, 2.5-6.5 MB, in
+# W23 and W24 (user, 2026-11-16): FlockMTL sends 4 pairs with 8 full-size images, 2.5-6.5 MB, in
 # one request and starts some 50-100 at once; straight to OpenRouter like its other large queries.
 # SemBench Movie (user, 2026-11-17): SM1 and SM10 (2,000 reviews) and SM5-SM7 (65,024 pairs) fill
-# vectors of 2,048 rows like W7, so they go straight to OpenRouter too. Its other SemBench queries
+# vectors of 2,048 rows like W16, so they go straight to OpenRouter too. Its other SemBench queries
 # (9 to 45 requests at once) went through the proxy on 2026-11-17 and lost 30-70% of their
 # requests the same way in 14 of 15 runs (the proxy logged none of them; the same proxy answered 30
 # parallel curl requests to a local upstream without a loss), so all of SemBench goes straight.
@@ -443,7 +452,7 @@ def lotus_queries():
 # 22:59, then the acceptor process, whose connections in flight to the handlers macOS's collector
 # of descriptors in UNIX sockets flushed when a DNS lookup ran (the local upstream needed none);
 # usage_proxy.py now holds each one until the handler process has it.
-FLOCK_DIRECT = {"W7", "W12", "W13", "W22", "W23", "SM1", "SM2", "SM3", "SM4", "SM5", "SM6", "SM7",
+FLOCK_DIRECT = {"W16", "W1", "W2", "W23", "W24", "SM1", "SM2", "SM3", "SM4", "SM5", "SM6", "SM7",
                 "SM8", "SM9", "SM10"}
 # SemBench E-Commerce (user, 2026-11-18): straight to OpenRouter like the rest of SemBench.
 FLOCK_DIRECT |= {f"SE{i}" for i in range(1, 15)}
@@ -508,41 +517,42 @@ def flock_queries():
         return f"{{'model_name': 'm'}}, {{'prompt': '{prompt}', 'context_columns': [{ctx}]}}"
 
     q = {
-        "W1": f"SELECT r.id, llm_filter({f(NEGATIVE, ['r.text'])}) AS negative {SQL_SHYAMALAN} "
-              "AND r.text IS NOT NULL",
-        "W2": f"SELECT id, llm_complete({f(GENRE, ['plot'])}) AS genre FROM (SELECT * FROM movie "
+        "W11": f"SELECT r.id, llm_filter({f(NEGATIVE, ['r.text'])}) AS negative {SQL_SHYAMALAN}",
+        "W12": f"SELECT id, llm_complete({f(GENRE, ['plot'])}) AS genre FROM (SELECT * FROM movie "
               "WHERE plot IS NOT NULL ORDER BY id LIMIT 500)",
-        "W3": f"SELECT m.title, count(*) {SQL_SHYAMALAN} AND r.text IS NOT NULL AND "
+        "W13": f"SELECT m.title, count(*) {SQL_SHYAMALAN} AND "
               f"llm_filter({f(NEGATIVE, ['r.text'])}) GROUP BY m.title ORDER BY m.title",
-        "W4": f"SELECT DISTINCT po.id {SQL_FOF_POSTS} AND llm_filter({f(ATHLETE, ['po.content'])}) "
+        "W21": f"SELECT DISTINCT po.id {SQL_FOF_POSTS} AND llm_filter({f(ATHLETE, ['po.content'])}) "
               "LIMIT 5",
-        "W5": "SELECT id, llm_complete(" + f("Give the main genre (one word) and the release year "
+        "W14": "SELECT id, llm_complete(" + f("Give the main genre (one word) and the release year "
               "of the movie as JSON with keys genre and year.", ["title", "plot"]) + ") AS info "
               "FROM (SELECT * FROM movie WHERE plot IS NOT NULL ORDER BY id LIMIT 500)",
-        "W6": f"SELECT m.title, llm_reduce({f(SUMMARY, ['r.text'])}) AS summary {SQL_SHYAMALAN} "
-              "AND r.text IS NOT NULL GROUP BY m.title",
-        "W7": f"SELECT id, score FROM (SELECT id, llm_complete({f(HOW_NEGATIVE, ['text'])}) AS "
+        "W15": f"SELECT m.title, llm_reduce({f(SUMMARY, ['r.text'])}) AS summary {SQL_SHYAMALAN} "
+              "GROUP BY m.title",
+        "W16": f"SELECT id, score FROM (SELECT id, llm_complete({f(HOW_NEGATIVE, ['text'])}) AS "
               "score FROM review WHERE text IS NOT NULL)",
-        "W8": f"SELECT title, score FROM (SELECT m.title, llm_complete({f(LIKED, ['r.text'])}) AS "
+        "W17": f"SELECT title, score FROM (SELECT m.title, llm_complete({f(LIKED, ['r.text'])}) AS "
               f"score {SQL_SHYAMALAN} AND r.text IS NOT NULL)",
-        "W10": f"SELECT a.code, c.name FROM airport a JOIN country c ON "
+        "W22": f"SELECT a.code, c.name FROM airport a JOIN country c ON "
                f"llm_filter({f(IN_COUNTRY, ['a.code', 'c.name'])}) WHERE a.code IN "
                f"{tuple(TWELVE)}",
-        "W11": f"SELECT r.id FROM review r JOIN movie m ON m.id = r.movie_id WHERE r.critic = "
-               f"'James Berardinelli' AND r.text IS NOT NULL AND "
+        "W19": f"SELECT r.id FROM review r JOIN movie m ON m.id = r.movie_id WHERE r.critic = "
+               f"'James Berardinelli' AND "
                f"llm_filter({f(NEG_OF_MOVIE, ['r.text', 'm.title'])})",
+        "W20": f"SELECT m.title, w.role {SQL_CREDITS_50} WHERE "
+               f"llm_filter({f(BEHIND, ['w.role'])})",
         # Images (user, 2026-11-16): FlockMTL's image context columns ({'data': ..., 'type':
         # 'image'}; a local file is sent as base64), with the prompts of the other systems and the
         # data file LOTUS reads. A pair of a product with itself is ruled out in the join, as SQL
         # writes it. FlockMTL labels every local image image/png; the product images are JPEG,
         # and Anthropic's API refuses the request (HTTP 400, which FlockMTL reports as an empty
         # answer).
-        "W22": f"SELECT d.id, i.id FROM (SELECT id, title, description FROM {FASHION_SQL} WHERE "
+        "W23": f"SELECT d.id, i.id FROM (SELECT id, title, description FROM {FASHION_SQL} WHERE "
                f"length(description) >= 2000) AS d JOIN (SELECT id, image FROM {FASHION_SQL}) AS i "
                f"ON llm_filter({{'model_name': 'm'}}, {{'prompt': '{FITS_COL}', 'context_columns': "
                "[{'data': i.image, 'type': 'image'}, {'data': d.title, 'name': 'title'}, "
                "{'data': d.description, 'name': 'description'}]})",
-        "W23": f"WITH p AS (SELECT id, image FROM {FASHION_SQL} WHERE base_colour IN "
+        "W24": f"WITH p AS (SELECT id, image FROM {FASHION_SQL} WHERE base_colour IN "
                f"{tuple(SIMPLE_COLOURS)} AND colour1 = '' AND colour2 = '' AND price < 800) "
                "SELECT a.id, b.id FROM p AS a JOIN p AS b ON a.id <> b.id AND "
                f"llm_filter({{'model_name': 'm'}}, {{'prompt': '{SAME_OBJECT_COL}', "
@@ -673,12 +683,12 @@ def flock_queries():
     })
 
     def post(name, rows):
-        if name == "W7":  # the top 5 of the parsed scores
+        if name == "W16":  # the top 5 of the parsed scores
             scored = [[i, parse_int(v, 1, 10)] for i, v in rows]
             return sorted([r for r in scored if r[1] is not None], key=lambda r: -r[1])[:5]
         if name == "SM9":
             return [[i, parse_int(v, 1, 5)] for i, v in rows]
-        if name in ("W8", "SM10"):  # the average is taken over the parsed scores
+        if name in ("W17", "SM10"):  # the average is taken over the parsed scores
             scores = {}
             for title, s in rows:
                 v = parse_int(s, 1, 5)
@@ -726,8 +736,11 @@ MEMGRAPH_LOAD = [
     "LOAD CSV FROM '/data/export/person.csv' WITH HEADER AS row CREATE (:Person {id: "
     "toInteger(row.id), name: row.name})",
     "LOAD CSV FROM '/data/export/review.csv' WITH HEADER AS row MATCH (m:Movie {id: "
-    "toInteger(row.movie_id)}) CREATE (r:Review {id: toInteger(row.id), text: CASE row.text WHEN "
-    "'' THEN null ELSE row.text END, critic: row.critic})-[:REVIEWS]->(m)",
+    # User, 2026-12-19: a review without a text is loaded with the empty string, not with null:
+    # llm.complete() rejects a null argument, and the queries no longer leave these reviews out
+    # (W11, W13, W15, W19). The role of WORKED_ON is an empty string in the same way.
+    "toInteger(row.movie_id)}) CREATE (r:Review {id: toInteger(row.id), text: row.text, "
+    "critic: row.critic})-[:REVIEWS]->(m)",
     "LOAD CSV FROM '/data/export/worked_on.csv' WITH HEADER AS row MATCH (p:Person {id: "
     "toInteger(row.person_id)}), (m:Movie {id: toInteger(row.movie_id)}) CREATE "
     "(p)-[:WORKED_ON {role: row.role}]->(m)",
@@ -826,37 +839,44 @@ def memgraph_queries(model, proxy_in_docker):
     return {
         **graph_queries(llm, "memgraph"),
         **sembench_graph_queries(llm),
-        "W1": f"MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE "
-              f"p.name = 'Shyamalan, M. Night' AND w.role = 'director' AND r.text IS NOT NULL "
+        "W11": f"MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE "
+              f"p.name = 'Shyamalan, M. Night' AND w.role = 'director' "
               f"RETURN r.id, {llm(repr(NEGATIVE + YESNO + ' Review: ') + ' + r.text')} AS a",
-        "W2": f"MATCH (m:Movie) WHERE m.plot IS NOT NULL WITH m ORDER BY m.id LIMIT 500 "
+        "W12": f"MATCH (m:Movie) WHERE m.plot IS NOT NULL WITH m ORDER BY m.id LIMIT 500 "
               f"RETURN m.id, {llm(repr(GENRE + ' Answer with the genre only. Plot: ') + ' + m.plot')} AS a",
-        "W3": f"MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE "
-              f"p.name = 'Shyamalan, M. Night' AND w.role = 'director' AND r.text IS NOT NULL "
+        "W13": f"MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE "
+              f"p.name = 'Shyamalan, M. Night' AND w.role = 'director' "
               f"WITH m, r WHERE "
               f"toLower({llm(repr(NEGATIVE + YESNO + ' Review: ') + ' + r.text')}) STARTS WITH 'yes' "
               f"RETURN m.title, count(*) ORDER BY m.title",
-        "W4": f"MATCH (p:LPerson)-[:knows]-(:LPerson)-[:knows]-(f:LPerson)<-[:Post_hasCreator]-(post:Post) "
+        "W21": f"MATCH (p:LPerson)-[:knows]-(:LPerson)-[:knows]-(f:LPerson)<-[:Post_hasCreator]-(post:Post) "
               f"WHERE p.id = 35184372089981 AND f.id <> 35184372089981 AND post.content <> '' "
               f"WITH DISTINCT post WHERE toLower({llm(repr(ATHLETE + YESNO + ' Post: ') + ' + post.content')}) "
               f"STARTS WITH 'yes' RETURN post.id LIMIT 5",
-        "W5": f"MATCH (m:Movie) WHERE m.plot IS NOT NULL WITH m ORDER BY m.id LIMIT 500 RETURN m.id, "
+        "W14": f"MATCH (m:Movie) WHERE m.plot IS NOT NULL WITH m ORDER BY m.id LIMIT 500 RETURN m.id, "
               f"{llm(repr('Give the main genre (one word) and the release year of the movie as JSON with keys genre and year. Title: ') + ' + m.title + ' + repr(' Plot: ') + ' + m.plot')} AS a",
-        "W6": f"MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE "
-              f"p.name = 'Shyamalan, M. Night' AND w.role = 'director' AND r.text IS NOT NULL "
+        "W15": f"MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE "
+              f"p.name = 'Shyamalan, M. Night' AND w.role = 'director' "
               f"WITH m, collect(r.text) AS texts RETURN m.title, "
               f"{llm(repr(SUMMARY + ' Reviews: ') + ' + reduce(acc = \"\", t IN texts | acc + t + \"\\n\")')} AS a",
-        "W7": f"MATCH (r:Review) WHERE r.text IS NOT NULL WITH r RETURN r.id, "
+        # W16 and W17 leave out the reviews without a text, as the Tentō queries do; in Memgraph
+        # these have the empty string (MEMGRAPH_LOAD), so the condition is written on it (user,
+        # 2026-12-19; the two queries were not run again).
+        "W16": f"MATCH (r:Review) WHERE r.text <> '' WITH r RETURN r.id, "
               f"{llm(repr(HOW_NEGATIVE + ' Answer with the number only. Review: ') + ' + r.text')} AS a",
-        "W8": f"MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE "
-              f"p.name = 'Shyamalan, M. Night' AND w.role = 'director' AND r.text IS NOT NULL "
+        "W17": f"MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE "
+              f"p.name = 'Shyamalan, M. Night' AND w.role = 'director' AND r.text <> '' "
               f"RETURN m.title, {llm(repr(LIKED + ' Answer with the number only. Review: ') + ' + r.text')} AS a",
-        "W10": f"MATCH (a:Airport), (c:Country) WHERE a.code IN {TWELVE} AND toLower("
+        "W22": f"MATCH (a:Airport), (c:Country) WHERE a.code IN {TWELVE} AND toLower("
                f"{llm(repr(IN_COUNTRY + YESNO + ' IATA code: ') + ' + a.code + ' + repr(' Country: ') + ' + c.name')}"
                f") STARTS WITH 'yes' RETURN a.code, c.name",
-        "W11": f"MATCH (r:Review)-[:REVIEWS]->(m:Movie) WHERE r.critic = 'James Berardinelli' AND "
-               f"r.text IS NOT NULL WITH r, m WHERE toLower({llm(repr(NEG_OF_MOVIE + YESNO + ' Movie: ') + ' + m.title + ' + repr(' Review: ') + ' + r.text')}) "
+        "W19": f"MATCH (r:Review)-[:REVIEWS]->(m:Movie) WHERE r.critic = 'James Berardinelli' "
+               f"WITH r, m WHERE toLower({llm(repr(NEG_OF_MOVIE + YESNO + ' Movie: ') + ' + m.title + ' + repr(' Review: ') + ' + r.text')}) "
                f"STARTS WITH 'yes' RETURN r.id",
+        "W20": f"MATCH (m:Movie) WITH m ORDER BY m.id LIMIT 50 "
+               f"MATCH (p:Person)-[w:WORKED_ON]->(m) WITH m, w WHERE toLower("
+               f"{llm(repr('Is ') + ' + w.role + ' + repr(' a job behind the camera?' + YESNO))}) "
+               f"STARTS WITH 'yes' RETURN m.title, w.role",
     }
 
 
@@ -873,12 +893,12 @@ def yes(call):
     return f"toLower({call}) STARTS WITH 'yes'"
 
 
-# Acyclic, as in Tentō's W12: no airport twice on a route.
+# Acyclic, as in Tentō's W1: no airport twice on a route.
 ACYCLIC = "all(i IN range(0, size(nodes(p)) - 2) WHERE NOT nodes(p)[i] IN nodes(p)[i + 1..])"
 
 
 def graph_queries(llm, system):
-    """W12, W13 and W18 for Neo4j (a semantic predicate in each hop of a quantified path pattern)
+    """W1, W2 and W4 for Neo4j (a semantic predicate in each hop of a quantified path pattern)
     and Memgraph (a semantic predicate in the filter lambda of a variable-length expansion)."""
     def ask(template, *exprs):
         return llm(cypher_text(template + YESNO, *exprs))
@@ -886,20 +906,20 @@ def graph_queries(llm, system):
     nyc = yes(ask(SERVES_NYC, "s.code"))
     country = llm(cypher_text(COUNTRY_OF, "a.code"))
     if system == "neo4j":
-        w12 = (f"MATCH p = (s:Airport) ((x:Airport)-[:FLIGHT]->(y:Airport) WHERE "
+        w1 = (f"MATCH p = (s:Airport) ((x:Airport)-[:FLIGHT]->(y:Airport) WHERE "
                f"{yes(ask(VANGOGH, 'y.code'))}){{1,3}} (t:Airport) WHERE {nyc} AND {ACYCLIC} ")
-        w13 = (f"MATCH (s:Airport {{code: 'HNL'}}) ((x:Airport)-[:FLIGHT]->(y:Airport) WHERE "
+        w2 = (f"MATCH (s:Airport {{code: 'HNL'}}) ((x:Airport)-[:FLIGHT]->(y:Airport) WHERE "
                f"{yes(ask(DOMESTIC, 'x.code', 'y.code'))}){{1,2}} (t:Airport) ")
     else:
-        w12 = (f"MATCH p = (s:Airport)-[:FLIGHT *1..3 (e, n | {yes(ask(VANGOGH, 'n.code'))})]->"
+        w1 = (f"MATCH p = (s:Airport)-[:FLIGHT *1..3 (e, n | {yes(ask(VANGOGH, 'n.code'))})]->"
                f"(t:Airport) WHERE {nyc} AND {ACYCLIC} ")
-        w13 = (f"MATCH (s:Airport {{code: 'HNL'}})-[:FLIGHT *1..2 (e, n | "
+        w2 = (f"MATCH (s:Airport {{code: 'HNL'}})-[:FLIGHT *1..2 (e, n | "
                f"{yes(ask(DOMESTIC, 'startNode(e).code', 'endNode(e).code'))})]->(t:Airport) ")
     return {
-        "W12": w12 + "RETURN count(*) AS routes, count(DISTINCT t) AS end_airports, "
+        "W1": w1 + "RETURN count(*) AS routes, count(DISTINCT t) AS end_airports, "
                      "collect(DISTINCT t.code) AS end_codes",
-        "W13": w13 + "RETURN DISTINCT t.code",
-        "W18": f"MATCH (a:Airport) WHERE a.code < 'ATZ' SET a.country = {country} "
+        "W2": w2 + "RETURN DISTINCT t.code",
+        "W4": f"MATCH (a:Airport) WHERE a.code < 'ATZ' SET a.country = {country} "
                "RETURN a.code, a.country",
     }
 
@@ -937,8 +957,8 @@ def sembench_graph_queries(llm):
     }
 
 
-# W18 writes into the graph: the answers of an earlier run are removed first.
-GRAPH_RESET = {"W18": "MATCH (a:Airport) WHERE a.country IS NOT NULL REMOVE a.country"}
+# W4 writes into the graph: the answers of an earlier run are removed first.
+GRAPH_RESET = {"W4": "MATCH (a:Airport) WHERE a.country IS NOT NULL REMOVE a.country"}
 
 
 def memgraph_post(name, rows):
@@ -951,12 +971,12 @@ def memgraph_post(name, rows):
             if v is not None:
                 scores.setdefault(movie, []).append(v)
         return [[m, sum(v) / len(v)] for m, v in scores.items()]
-    if name == "W7":
+    if name == "W16":
         scored = [[i, parse_int(a, 1, 10)] for i, a in rows]
         return sorted([r for r in scored if r[1] is not None], key=lambda r: -r[1])[:5]
-    if name == "W1":
+    if name == "W11":
         return [[i, is_yes(a)] for i, a in rows]
-    if name == "W8":
+    if name == "W17":
         scores = {}
         for title, a in rows:
             v = parse_int(a, 1, 5)
@@ -1065,44 +1085,50 @@ def neo4j_queries():
         return f"ai.text.completion({text_expr}, 'OpenAI', $cfg)"
 
     shyamalan = ("MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE "
-                 "p.name = 'Shyamalan, M. Night' AND w.role = 'director' AND r.text IS NOT NULL ")
+                 "p.name = 'Shyamalan, M. Night' AND w.role = 'director' ")
+    # W17 leaves out the reviews without a text, as the Tentō query does.
+    shyamalan_text = shyamalan + "AND r.text IS NOT NULL "
     schema = ("{type: 'object', properties: {genre: {type: 'string'}, year: {type: 'integer'}}, "
               "required: ['genre', 'year'], additionalProperties: false}")
     q = {
         **graph_queries(llm, "neo4j"),
         **sembench_graph_queries(llm),
-        "W1": f"{shyamalan}RETURN r.id, {llm(repr(NEGATIVE + YESNO + ' Review: ') + ' + r.text')} AS a",
-        "W2": f"MATCH (m:Movie) WHERE m.plot IS NOT NULL WITH m ORDER BY m.id LIMIT 500 "
+        "W11": f"{shyamalan}RETURN r.id, {llm(repr(NEGATIVE + YESNO + ' Review: ') + ' + r.text')} AS a",
+        "W12": f"MATCH (m:Movie) WHERE m.plot IS NOT NULL WITH m ORDER BY m.id LIMIT 500 "
               f"RETURN m.id, {llm(repr(GENRE + ' Answer with the genre only. Plot: ') + ' + m.plot')} AS a",
-        "W3": f"{shyamalan}WITH m, r WHERE "
+        "W13": f"{shyamalan}WITH m, r WHERE "
               f"toLower({llm(repr(NEGATIVE + YESNO + ' Review: ') + ' + r.text')}) STARTS WITH 'yes' "
               f"RETURN m.title, count(*) ORDER BY m.title",
-        "W4": f"MATCH (p:LPerson)-[:knows]-(:LPerson)-[:knows]-(f:LPerson)<-[:Post_hasCreator]-(post:Post) "
+        "W21": f"MATCH (p:LPerson)-[:knows]-(:LPerson)-[:knows]-(f:LPerson)<-[:Post_hasCreator]-(post:Post) "
               f"WHERE p.id = 35184372089981 AND f.id <> 35184372089981 AND post.content <> '' "
               f"WITH DISTINCT post WHERE toLower({llm(repr(ATHLETE + YESNO + ' Post: ') + ' + post.content')}) "
               f"STARTS WITH 'yes' RETURN post.id LIMIT 5",
-        "W5": f"MATCH (m:Movie) WHERE m.plot IS NOT NULL WITH m ORDER BY m.id LIMIT 500 RETURN m.id, "
+        "W14": f"MATCH (m:Movie) WHERE m.plot IS NOT NULL WITH m ORDER BY m.id LIMIT 500 RETURN m.id, "
               f"ai.text.structuredCompletion({repr('Give the main genre (one word) and the release year of the movie. Title: ')} "
               f"+ m.title + {repr(' Plot: ')} + m.plot, {schema}, 'OpenAI', $cfg) AS a",
-        "W6": f"{shyamalan}RETURN m.title, ai.text.aggregateCompletion(r.text, {repr(SUMMARY)}, "
+        "W15": f"{shyamalan}RETURN m.title, ai.text.aggregateCompletion(r.text, {repr(SUMMARY)}, "
               f"'OpenAI', $cfg) AS a",
-        "W7": f"MATCH (r:Review) WHERE r.text IS NOT NULL RETURN r.id, "
+        "W16": f"MATCH (r:Review) WHERE r.text IS NOT NULL RETURN r.id, "
               f"{llm(repr(HOW_NEGATIVE + ' Answer with the number only. Review: ') + ' + r.text')} AS a",
-        "W8": f"{shyamalan}RETURN m.title, "
+        "W17": f"{shyamalan_text}RETURN m.title, "
               f"{llm(repr(LIKED + ' Answer with the number only. Review: ') + ' + r.text')} AS a",
-        "W10": f"MATCH (a:Airport), (c:Country) WHERE a.code IN {TWELVE} AND toLower("
+        "W22": f"MATCH (a:Airport), (c:Country) WHERE a.code IN {TWELVE} AND toLower("
                f"{llm(repr(IN_COUNTRY + YESNO + ' IATA code: ') + ' + a.code + ' + repr(' Country: ') + ' + c.name')}"
                f") STARTS WITH 'yes' RETURN a.code, c.name",
-        "W11": f"MATCH (r:Review)-[:REVIEWS]->(m:Movie) WHERE r.critic = 'James Berardinelli' AND "
-               f"r.text IS NOT NULL WITH r, m WHERE toLower({llm(repr(NEG_OF_MOVIE + YESNO + ' Movie: ') + ' + m.title + ' + repr(' Review: ') + ' + r.text')}) "
+        "W19": f"MATCH (r:Review)-[:REVIEWS]->(m:Movie) WHERE r.critic = 'James Berardinelli' "
+               f"WITH r, m WHERE toLower({llm(repr(NEG_OF_MOVIE + YESNO + ' Movie: ') + ' + m.title + ' + repr(' Review: ') + ' + r.text')}) "
                f"STARTS WITH 'yes' RETURN r.id",
+        "W20": f"MATCH (m:Movie) WITH m ORDER BY m.id LIMIT 50 "
+               f"MATCH (p:Person)-[w:WORKED_ON]->(m) WITH m, w WHERE toLower("
+               f"{llm(repr('Is ') + ' + w.role + ' + repr(' a job behind the camera?' + YESNO))}) "
+               f"STARTS WITH 'yes' RETURN m.title, w.role",
     }
     # The ai.* functions are in Cypher 25.
     return {k: "CYPHER 25 " + v for k, v in q.items()}
 
 
 def neo4j_post(name, rows):
-    if name == "W5":
+    if name == "W14":
         return [[i, (a or {}).get("genre"), (a or {}).get("year")] for i, a in rows]
     return memgraph_post(name, rows)
 
@@ -1141,12 +1167,12 @@ def ipdb_start():
 
 
 def ipdb_queries():
-    """The queries in iPDB's SQL (W1-W11 written 2026-11-14, user: run iPDB first). A semantic
+    """The queries in iPDB's SQL (W11-W19, W21 and W22 written 2026-11-14, user: run iPDB first). A semantic
     operator is LLM m PROMPT '...' with the input columns as {{column}} and one typed output as
     {name TYPE}; several typed outputs need the table-source form LLM m (PROMPT '...' ON rel)
-    (W5), which also generates a table without input (W9); AGG LLM m (PROMPT '...') aggregates
-    (W6). The questions are the Tentō queries' and the rows FlockMTL's (r.text IS NOT NULL).
-    The scores are typed integers, so the ranking (W7) and the average (W8) are plain SQL."""
+    (W14), which also generates a table without input (W18); AGG LLM m (PROMPT '...') aggregates
+    (W15). The questions are the Tentō queries' and the rows FlockMTL's.
+    The scores are typed integers, so the ranking (W16) and the average (W17) are plain SQL."""
     def llm(prompt):
         return "LLM m PROMPT '" + prompt + "'"
 
@@ -1155,38 +1181,40 @@ def ipdb_queries():
     negative = yes("Does the movie review {{r.text}} express a negative opinion of the movie?")
     first500 = "(SELECT * FROM movie WHERE plot IS NOT NULL ORDER BY id LIMIT 500)"
     q = {
-        "W1": f"SELECT r.id, {negative} AS negative {SQL_SHYAMALAN} AND r.text IS NOT NULL",
-        "W2": "SELECT id, " + llm("What is the main {genre VARCHAR} (one word) of the movie with "
+        "W11": f"SELECT r.id, {negative} AS negative {SQL_SHYAMALAN}",
+        "W12": "SELECT id, " + llm("What is the main {genre VARCHAR} (one word) of the movie with "
                                   "the plot {{plot}}?") + f" AS genre FROM {first500}",
-        "W3": f"SELECT m.title, count(*) {SQL_SHYAMALAN} AND r.text IS NOT NULL AND {negative} "
+        "W13": f"SELECT m.title, count(*) {SQL_SHYAMALAN} AND {negative} "
               "GROUP BY m.title ORDER BY m.title",
-        "W4": f"SELECT DISTINCT po.id {SQL_FOF_POSTS} AND "
+        "W21": f"SELECT DISTINCT po.id {SQL_FOF_POSTS} AND "
               + yes("Does the post {{po.content}} mention an athlete (a sports player)?")
               + " LIMIT 5",
-        "W5": "SELECT id, genre, year FROM LLM m (PROMPT 'Give the main {genre VARCHAR} (one "
+        "W14": "SELECT id, genre, year FROM LLM m (PROMPT 'Give the main {genre VARCHAR} (one "
               "word) and the release {year INTEGER} of the movie {{title}} with the plot "
               f"{{{{plot}}}}' ON {first500})",
-        "W6": "SELECT m.title, AGG LLM m (PROMPT 'These are reviews of one film: {{r.text}}. "
+        "W15": "SELECT m.title, AGG LLM m (PROMPT 'These are reviews of one film: {{r.text}}. "
               "Summarize in one {sentence VARCHAR} what the critics think of it.') AS summary "
-              f"{SQL_SHYAMALAN} AND r.text IS NOT NULL GROUP BY m.title",
-        "W7": "SELECT id, " + llm("How negative is the movie review {{text}}? Answer with an "
+              f"{SQL_SHYAMALAN} GROUP BY m.title",
+        "W16": "SELECT id, " + llm("How negative is the movie review {{text}}? Answer with an "
                                   "{score INTEGER} from 1 to 10, where 1 is the least and 10 is "
                                   "the most.") +
               " AS score FROM review WHERE text IS NOT NULL ORDER BY score DESC LIMIT 5",
-        "W8": "SELECT title, avg(score) AS score FROM (SELECT m.title, "
+        "W17": "SELECT title, avg(score) AS score FROM (SELECT m.title, "
               + llm("How much did the reviewer like the movie in the review {{r.text}}? Answer "
                     "with an {score INTEGER} from 1 to 5, where 1 is the least and 5 is the most.")
               + f" AS score {SQL_SHYAMALAN} AND r.text IS NOT NULL) GROUP BY title "
               "ORDER BY score DESC",
-        "W9": "SELECT label, description FROM LLM m PROMPT 'List the US film maturity ratings "
+        "W18": "SELECT label, description FROM LLM m PROMPT 'List the US film maturity ratings "
               "(MPAA) as {label VARCHAR} with a short {description VARCHAR}'",
-        "W10": "SELECT a.code, c.name FROM airport a JOIN country c ON "
+        "W22": "SELECT a.code, c.name FROM airport a JOIN country c ON "
                + yes("Is the airport with IATA code {{a.code}} located in the country "
                      "{{c.name}}?") + f" WHERE a.code IN {tuple(TWELVE)} ORDER BY a.code",
-        "W11": "SELECT r.id FROM review r JOIN movie m ON m.id = r.movie_id WHERE r.critic = "
-               "'James Berardinelli' AND r.text IS NOT NULL AND "
+        "W19": "SELECT r.id FROM review r JOIN movie m ON m.id = r.movie_id WHERE r.critic = "
+               "'James Berardinelli' AND "
                + yes("Does the movie review {{r.text}} of the movie {{m.title}} express a "
                      "negative opinion of it?"),
+        "W20": f"SELECT m.title, w.role {SQL_CREDITS_50} WHERE "
+               + yes("Is {{w.role}} a job behind the camera?"),
     }
     q.update(recursive_sql(yes(SERVES_NYC.format("{{f.src}}")), yes(VANGOGH.format("{{f.dst}}")),
                            yes(DOMESTIC.format("{{f.src}}", "{{f.dst}}"))))
@@ -1221,13 +1249,13 @@ def ipdb_queries():
     return q
 
 
-# Settings for single queries. W11: iPDB's join decomposition (SplitPredictJoin, which asks the
+# Settings for single queries. W19: iPDB's join decomposition (SplitPredictJoin, which asks the
 # model at planning time to split a semantic predicate over two tables into one task per table)
-# splits W11's predicate into "extract the reviewed_movie" and "extract the sentiment" of the
+# splits W19's predicate into "extract the reviewed_movie" and "extract the sentiment" of the
 # review, compared for equality, and then fails to bind (INTERNAL Error: inequal types, BIGINT !=
 # VARCHAR; tested 2026-11-14 with gemini-3.5-flash). Each review has one movie, so the split could
 # not save calls; it is turned off for this query only.
-IPDB_SETTINGS = {"W11": "SET disabled_optimizers = 'join_decomposition';"}
+IPDB_SETTINGS = {"W19": "SET disabled_optimizers = 'join_decomposition';"}
 
 
 def ipdb_run(sql, model, proxy_in_docker, settings=""):
@@ -1235,7 +1263,7 @@ def ipdb_run(sql, model, proxy_in_docker, settings=""):
     limit too (a minute after the runner), so that a stopped run does not keep calling the model.
     iPDB's model client takes DuckDB's http_timeout (default 30 s) and http_retries (3): a model
     request that takes longer than 30 s is sent again, and after the retries the query fails
-    ("Batch call failed! Connection error: Failed to read connection"; W2 and W4, 2026-11-14,
+    ("Batch call failed! Connection error: Failed to read connection"; W12 and W21, 2026-11-14,
     where Gemini 3.8 Flash took 100-160 s on some batches). User, 2026-11-14: iPDB's client must
     not time out, so the timeout is set to the two-hour cap of a run (SET GLOBAL: the client reads
     the database's settings; tested with a server that answers after 45 s: no second request)."""
@@ -1278,7 +1306,11 @@ def set_tag(proxy, tag):
 
 
 def run_name(record):
-    return f"{record['query']}-{record['system']}-{record['model']}-run{record['run']}"
+    # The name a run's requests carry in the usage proxy's log. A record made before a
+    # renumbering of the queries (2026-12-19 and 2026-12-20) keeps the name it had when it ran
+    # ("logged_as", written by ~/lbug_data/paper_eval/renumber_2026121*/renumber.py).
+    query = record.get("logged_as") or record["query"]
+    return f"{query}-{record['system']}-{record['model']}-run{record['run']}"
 
 
 def usage_of(log, model_id, start, end, name=None):
@@ -1323,8 +1355,8 @@ def run_once(args, name, system, model, k, tag):
     fq, fpost = flock_queries()
     # User, 2026-11-14 16:40: FlockMTL paused. While the flag file exists, FlockMTL runs are
     # skipped without a record (the lanes go on with the other systems).
-    # FLOCK_UNPAUSE=1 runs it anyway, for the single queries the user decided on (2026-11-16: W22
-    # and W23).
+    # FLOCK_UNPAUSE=1 runs it anyway, for the single queries the user decided on (2026-11-16: W23
+    # and W24).
     if system == "flock" and os.path.exists(FLOCK_PAUSED) and not os.environ.get("FLOCK_UNPAUSE"):
         print(f"{name} flock {model} run{k}: skipped, FlockMTL paused ({FLOCK_PAUSED})",
               flush=True)
@@ -1425,7 +1457,7 @@ def finish(args, record, tag):
 
 
 # SemBench Movie's pair queries (65,024 pairs of one film's reviews) are its large queries: one
-# run per system, as W7 (user, 2026-11-16).
+# run per system, as W16 (user, 2026-11-16).
 ONCE = {"SM5", "SM6", "SM7"}
 
 
@@ -1438,9 +1470,9 @@ def main():
                                                                          "ipdb"])
     parser.add_argument("--models", nargs="+", required=True, choices=sorted(MODELS))
     parser.add_argument("--queries", nargs="+",
-                        default=["W1", "W2", "W3", "W4", "W5", "W6", "W8", "W10", "W11"])
+                        default=["W11", "W12", "W13", "W21", "W14", "W15", "W17", "W22", "W19"])
     parser.add_argument("--runs", type=int, default=3)
-    # User, 2026-11-16: FlockMTL W7 on Haiku tried twice more, keeping the failed run 1
+    # User, 2026-11-16: FlockMTL W16 on Haiku tried twice more, keeping the failed run 1
     # (an error record is otherwise redone).
     parser.add_argument("--from-run", type=int, default=1,
                         help="the first run number to make; earlier runs are left as they are")

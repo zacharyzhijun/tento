@@ -879,6 +879,92 @@ Item (1000 rows)|32|16||0.500000
 EQUALS(x.grp,3)|32|16|0.500000
 |32|5|0.167000
 
+-CASE LlmEdgeSelectivity
+# An llm() predicate in WHERE that reads a single relationship of a fixed pattern is sampled over
+# edges (2026-12-19), as one on a single node is over nodes: 32 edges of the relationship's table,
+# taken from randomly drawn source nodes. A quarter of the 999 chain edges are bad, none of the 500
+# extra edges: one edge in six overall.
+-STATEMENT CALL llm_persistent_cache=false;
+---- ok
+-STATEMENT CREATE NODE TABLE C(id INT64 PRIMARY KEY, name STRING);
+---- ok
+-STATEMENT CREATE REL TABLE R(FROM C TO C, note STRING);
+---- ok
+-STATEMENT UNWIND range(0, 999) AS i CREATE (:C {id: i, name: 'c' + CAST(i AS STRING)});
+---- ok
+-STATEMENT UNWIND range(0, 998) AS i MATCH (x:C), (y:C) WHERE x.id = i AND y.id = i + 1 CREATE (x)-[:R {note: CASE WHEN i % 4 = 0 THEN 'bad ' ELSE 'fine ' END + CAST(i AS STRING)}]->(y);
+---- ok
+-STATEMENT UNWIND range(0, 499) AS i MATCH (x:C), (y:C) WHERE x.id = i AND y.id = (i * 7 + 3) % 1000 CREATE (x)-[:R {note: 'fine extra ' + CAST(i AS STRING)}]->(y);
+---- ok
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+# A property of the relationship: 32 sampled edges, then the 20 edges of the ten start nodes.
+-STATEMENT MATCH (x:C)-[e:R]->(y:C)-[g:R]->(z:C) WHERE x.id < 10 AND llm('mock', 'is {{e.note}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+6
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows;
+---- 1
+52|52
+# The estimate is kept on the database: the same query samples nothing again.
+-STATEMENT MATCH (x:C)-[e:R]->(y:C)-[g:R]->(z:C) WHERE x.id < 10 AND llm('mock', 'is {{e.note}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+6
+-STATEMENT CALL llm_usage() RETURN input_rows, llm_rows;
+---- 1
+20|20
+# The relationship as a whole, which the model is shown with its two nodes: in a directed pattern
+# these are the stored source and destination of the edge, so the sample fills them in. The
+# sampled inputs are the ones the query sends: two of its 20 edges were in the sample.
+-STATEMENT MATCH (x:C)-[e:R]->(y:C)-[g:R]->(z:C) WHERE x.id < 10 AND llm('mock', 'is {{e}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+6
+-STATEMENT CALL llm_usage() RETURN llm_rows;
+---- 1
+50
+# Not sampled: a whole relationship of an undirected pattern (either node can be the stored
+# source), and a predicate on two relationships.
+-STATEMENT MATCH (x:C)-[e:R]-(y:C) WHERE x.id < 10 AND llm('mock', 'is {{e}} well {x BOOLEAN}') RETURN count(*);
+---- 1
+6
+-STATEMENT CALL llm_usage() RETURN llm_rows;
+---- 1
+23
+-STATEMENT MATCH (x:C)-[e:R]->(y:C)-[g:R]->(z:C) WHERE x.id < 10 AND llm('mock', 'are {{e.note}} and {{g.note}} ok {x BOOLEAN}') RETURN count(*);
+---- 1
+10
+-STATEMENT CALL llm_usage() RETURN llm_rows;
+---- 1
+40
+# A property of the relationship of an undirected pattern is sampled: 32 edges, then the 23 edges
+# at the ten nodes.
+-STATEMENT MATCH (x:C)-[e:R]-(y:C) WHERE x.id < 10 AND llm('mock', 'is {{e.note}} well {x BOOLEAN}') RETURN count(*);
+---- 1
+6
+-STATEMENT CALL llm_usage() RETURN llm_rows;
+---- 1
+55
+-STATEMENT CALL semantic_selectivity() RETURN tables, samples, passed, model_estimate, round(selectivity, 3);
+---- 3
+R (1499 rows)|32|4||0.136000
+R (1499 rows)|32|4||0.136000
+R (1499 rows)|32|5||0.167000
+# The placement does not change the result.
+-STATEMENT CALL semantic_placement='pushdown';
+---- ok
+-STATEMENT MATCH (x:C)-[e:R]->(y:C)-[g:R]->(z:C) WHERE x.id < 10 AND llm('mock', 'is {{e}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+6
+-STATEMENT CALL semantic_placement='pullup';
+---- ok
+-STATEMENT MATCH (x:C)-[e:R]->(y:C)-[g:R]->(z:C) WHERE x.id < 10 AND llm('mock', 'is {{e}} fine {x BOOLEAN}') RETURN count(*);
+---- 1
+6
+# The usage counters are read last, so that the next case starts from zero.
+-STATEMENT CALL llm_usage() RETURN count(*);
+---- 1
+1
+
 -CASE LlmSearchDirection
 # M5 phase 2. A predicate on the end node of a variable-length path is judged only for the end
 # nodes the search reaches, if the search starts from the other end. The planner compares whole

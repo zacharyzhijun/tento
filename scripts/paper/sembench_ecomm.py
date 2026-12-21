@@ -6,7 +6,7 @@ data, ground truth and quality for the paper's runs.
 The data are SemBench's own sample sf_500 of the Fashion Product Images dataset, made by its
 download.py (DuckDB reservoir sample of 457 products with seed 12345600, plus the 43 products its
 queries need), in ~/lbug_data/paper_eval/sembench_ecomm/data/sf_500; the images are the dataset's.
-The same sample serves W22 and W23. Tento reads ecomm_sf500.lbdb (build_ecomm_lbdb.py), the baselines products.json beside it or the
+The same sample serves W23 and W24. Tento reads ecomm_sf500.lbdb (build_ecomm_lbdb.py), the baselines products.json beside it or the
 parquet files. SEi is SemBench's query Qi.
 
 The ground truth is SemBench's (ecomm_scenario.get_ground_truth): the ground_truth SQL of each

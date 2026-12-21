@@ -112,7 +112,7 @@ struct ClientConfigDefault {
     static constexpr uint64_t SEMANTIC_JOIN_KNN = 0;
     static constexpr bool SEMANTIC_JOIN_KNN_CHECK = true;
     static constexpr uint64_t SEMANTIC_SELECTIVITY_SAMPLES = 32;
-    static constexpr uint64_t SEMANTIC_INPUT_COST = 10000;
+    static constexpr uint64_t SEMANTIC_INPUT_COST = 1000000;
     static constexpr bool SEMANTIC_SELECTIVITY_ASK_MODEL = true;
     static constexpr bool LLM_PERSISTENT_CACHE = true;
     static constexpr uint64_t LLM_ANSWER_MAX_AGE = 0;

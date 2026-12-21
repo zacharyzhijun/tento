@@ -4,7 +4,7 @@ download.py from the Fashion Product Images dataset): Product (the attributes Se
 ground truths use, the image file, the image vector), ProductText (title and description, their
 vector) and Image (the image file, its vector), all vectors google/gemini-embedding-2 (768
 dimensions, one space) with an HNSW index each, and a products.json of the same products for the
-baselines and the scorers. ecomm_sf500.lbdb (W22, W23) was built this way on 2026-11-18.
+baselines and the scorers. ecomm_sf500.lbdb (W23, W24) was built this way on 2026-11-18.
 
 Usage:
     OPENROUTER_API_KEY=... python3 scripts/paper/build_ecomm_lbdb.py \\
