@@ -26,10 +26,12 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from workload import MODELS, SEMBENCH_ECOMM, SEMBENCH_MOVIE, WORKLOAD, macro_statement  # noqa: E402
+from workload import (MODELS, SCALABILITY, SEMBENCH_ECOMM, SEMBENCH_MOVIE, WORKLOAD,  # noqa: E402
+                      macro_statement)
 
-# The default workload and, when named, SemBench Movie's queries (SM1-SM10).
-QUERIES = {**WORKLOAD, **SEMBENCH_MOVIE, **SEMBENCH_ECOMM}
+# The default workload and, when named, SemBench's queries (SM1-SM10, SE1-SE14) and the queries of
+# the scalability experiments (HOP1-HOP5, SG1-SG5).
+QUERIES = {**WORKLOAD, **SEMBENCH_MOVIE, **SEMBENCH_ECOMM, **SCALABILITY}
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "tools", "python_api", "build"))

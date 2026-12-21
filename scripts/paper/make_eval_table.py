@@ -256,18 +256,13 @@ def w5_truth():
     return {(int(r["post"]), int(r["comment"]), r["state"]) for r in rows_of("ldbc_w5_truth.csv")}
 
 
-def w6_truth():
-    nbr = {}
-    for k in rows_of("ldbc_knows.csv"):
-        a, b = int(k["src"]), int(k["dst"])
-        nbr.setdefault(a, set()).add(b)
-        nbr.setdefault(b, set()).add(a)
-    out = {}
-    for p, fs in nbr.items():
-        fs = fs - {p}
-        if 4 <= len(fs) <= 10:
-            out[p] = any(not (nbr.get(f, set()) & (fs - {f})) for f in fs)
-    return out
+def w6_score(rows):
+    """W6 since 2026-12-21 (user): the three friends with the most friendships among the others,
+    scored as in the subgraph-size experiment (scalability_report.central_score: the share of the
+    named friends that are right, of those that can be right). Until then W6 asked whether a
+    friend knows none of the other friends and was scored by accuracy."""
+    import scalability_report
+    return scalability_report.central_score(rows, *scalability_report.friends_truth())
 
 
 def w9_truth():
@@ -490,9 +485,7 @@ def quality(q, rows):
     if q == "W5":  # F1 of (post, comment, number of subject changes)
         return f1({(int(p), int(c), str(s).strip()) for p, c, s in rows}, w5_truth())
     if q == "W6":
-        truth = w6_truth()
-        scored = [(p, v) for p, v in rows if p in truth]
-        return sum(truthy(v) == truth[p] for p, v in scored) / len(truth)
+        return w6_score(rows)
     if q == "W4":
         codes = [c for c in GT_COUNTRY if c < "ATZ"]
         got = {c: n for c, n in rows}
@@ -1215,7 +1208,8 @@ SPLIT_PARTS = {
     "graph": ("eval_graph.tex", "tab:graph", GRAPH_QUERIES,
               "the queries W1--W10 of Appendix~\\ref{app:queries}, which use semantic operators "
               "on the structure of the graph",
-              "Quality: F1 (W2, W3, W5; W1 on the end airports), accuracy (W6, W4), share "
+              "Quality: F1 (W2, W3, W5; W1 on the end airports), accuracy (W4), share of right names "
+              "(W6), share "
               "of right answers among the country and the three central members of each group "
               "(W9); W7, W10 and W8 are not scored (--). "),
     "images": ("eval_images.tex", "tab:images", IMAGE_QUERIES,

@@ -49,7 +49,8 @@ TITLES = {
     "W3": "Semantic predicate on a whole path: routes from JFK on which every stop is in "
            "Europe.",
     "W5": "Stateful traversal: reply threads under 100 posts that change subject at most once.",
-    "W6": "Subgraph as LLM input: is there a friend who knows none of the other friends?",
+    "W6": "Subgraph as LLM input: the three friends of a person with the most friendships among "
+          "them.",
     "W7": "Subgraph as LLM input: a summary and the central members of a community.",
     "W4": "Writing answers back: the country of 296 airports.",
     "W10": "Building a graph from a description: the LLM designs the schema, and the engine "
@@ -105,8 +106,12 @@ SCORING = {
     "W2": "Scored by F1 over the returned airports, against the airports that one or two flights "
           "within the United States reach from Honolulu, by the country that OpenFlights records "
           "for each airport.",
-    "W6": "Scored by accuracy against the answer computed from the friendship edges, over the "
-          "persons with 4 to 10 friends; a person without an answer counts as wrong.",
+    "W6": "Scored by the share of the three named friends that are right, averaged over the "
+          "persons: a friend is right if they have at least as many friendships among the other "
+          "friends as the friend with the third most. Where fewer than three friends can be "
+          "right, the share is taken of that number, and a person whose friends have no "
+          "friendship among them is left out. Section~\\ref{sec:eval-scalability} runs this "
+          "query on persons with more friends.",
     "W4": "Scored by accuracy: the share of the 296 airports whose written country is the one "
           "that OpenFlights records, where different names of one country count as equal.",
     "W10": "Not scored: the LLM chooses the schema and the entities, so there is no single right "

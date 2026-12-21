@@ -75,6 +75,29 @@ W5_POSTS = ("MATCH (p:Post)<-[:replyOf_Post]-(c:Comment)<-[:replyOf_Comment*2..2
              "WHERE p.content STARTS WITH 'About ' AND c.content STARTS WITH 'About ' AND "
              "d.content STARTS WITH 'About ' WITH DISTINCT p ORDER BY p.id LIMIT 100 RETURN p.id;")
 
+# The friends of a person and the friendships among them as one subgraph, for the SG_PERSONS
+# persons with the lowest ids among those with lo to hi friends; the LLM names the three friends
+# with the most friendships among the others, which the graph decides. W6 and the subgraph-size
+# experiment (SCALABILITY) share it.
+# 50 (user, 2026-12-21). The first runs took 36, the number of persons with 81-160 friends, a
+# range that the paper does not show; those runs are in scalability/bak-36-persons and
+# tento.bak-20261221-w6-36-persons.
+SG_PERSONS = 50
+
+
+def friends_subgraph_query(lo, hi):
+    return ("MATCH (p:Person)-[:knows]-(f:Person) WITH p, collect(DISTINCT f) AS fs, "
+            "collect(DISTINCT id(f)) AS ids "
+            f"WHERE size(fs) >= {lo} AND size(fs) <= {hi} "
+            f"WITH p, fs, ids ORDER BY p.id LIMIT {SG_PERSONS} "
+            "OPTIONAL MATCH (a:Person)-[k:knows]->(b:Person) WHERE id(a) IN ids AND id(b) IN ids "
+            "WITH p, fs, collect(k) AS ks WITH p, size(fs) AS friends, size(ks) AS friendships, "
+            "subgraph(fs, ks) AS g RETURN p.id, friends, friendships, llm('{M}', 'Here are the "
+            "friends of a person and the friendships among them: {{g {.firstName, .lastName}}}. "
+            "Name the three {central LIST<STRING>} friends (full names) who have the most "
+            "friendships with the other friends.') AS central;")
+
+
 WORKLOAD = {
     # 1 Semantic projection
     "W11": {"feature": 1, "db": "semantic_movies.lbdb", "ablations": BATCH_CHECK, "query": [
@@ -174,14 +197,11 @@ WORKLOAD = {
         "start_node(edge).content STARTS WITH \"About \" AND end_node(edge).content STARTS WITH "
         "\"About \")]-(c:Comment) WHERE p.id IN {POSTS} RETURN p.id, c.id, state;"]},
     # 11 Subgraphs as model input
-    "W6": {"feature": 11, "db": "ldbc.lbdb", "query": [
-        "MATCH (p:Person)-[:knows]-(f:Person) WITH p, collect(DISTINCT f) AS fs, "
-        "collect(DISTINCT id(f)) AS ids WHERE size(fs) >= 4 AND size(fs) <= 10 "
-        "OPTIONAL MATCH (a:Person)-[k:knows]->(b:Person) WHERE id(a) IN ids AND id(b) IN ids "
-        "WITH p, fs, collect(k) AS ks WITH p, subgraph(fs, ks) AS g "
-        "RETURN p.id, llm('{M}', 'Here are the friends of a person and the friendships among "
-        "them: {{g {.firstName}}}. Is there a friend who knows none of the other friends? "
-        "{yes BOOLEAN}') AS isolated;"]},
+    # W6 (user, 2026-12-21): the query of the subgraph-size experiment (SCALABILITY below) at its
+    # smallest range, SG_PERSONS persons with 5 to 14 friends. Until then W6 asked all 384 such persons
+    # "Is there a friend who knows none of the other friends?" (records of that query:
+    # ~/lbug_data/paper_eval/tento.bak-20261221-w6-isolated-friend).
+    "W6": {"feature": 11, "db": "ldbc.lbdb", "query": [friends_subgraph_query(5, 14)]},
     "W7": {"feature": 11, "db": "ldbc.lbdb", "query": [
         "CALL project_graph('kg', ['Person'], ['knows']);",
         "CALL gpu_louvain('kg') WITH node, louvain_id WITH louvain_id, collect(node) AS ms, "
@@ -515,3 +535,33 @@ SEMBENCH_ECOMM = {
         "WITH d, max(s) AS top, collect({id: i.id, s: s}) AS cands UNWIND cands AS c "
         "WITH d, top, c WHERE c.s = top WITH d, min(c.id) AS image RETURN image;"]},
 }
+
+# Scalability (user, 2026-12-21): two experiments on Tentō alone, run only when named
+# (run_tento.py --queries HOP1 ... SG5 --out ~/lbug_data/paper_eval/scalability). They are not
+# queries of the workload and carry no W number.
+# HOPk: the routes of W1 (Listing 1) with the bound of its recursive pattern raised from 1..3 to
+#   1..k, with W1's own ablations. The LLM is asked about the airports that the search reaches;
+#   the routes that the engine counts grow by a factor of about 27 a hop.
+# SGk: a subgraph as the input of the LLM, of growing size: the friends of a person and the
+#   friendships among them, for the SG_PERSONS persons with the lowest ids among those with a number
+#   of friends in the k-th range (friends_subgraph_query). SG1 is W6. The question has an answer
+#   that the graph decides at every size (W6's question until 2026-12-21, "is there a friend who
+#   knows none of the other friends", is true of nearly every large subgraph).
+# Bounds: 1..5. A probe on 2026-12-21 (Haiku, answers kept) counted 64,358 routes for 1..3,
+# 2,108,101 for 1..4 (7 s) and 66,889,180 for 1..5 (54 s, 2.7 GB); 1..6 ended with "Buffer manager
+# exception: Unable to allocate memory" under a buffer pool of 6 GB.
+HOP_BOUNDS = [1, 2, 3, 4, 5]
+# Ranges of equal width (user, 2026-12-21), so that the sizes grow evenly: about 10, 20, 30, 40
+# and 50 friends. The first runs used 4-10, 11-20, 21-40 and 41-80, which double from range to
+# range (records in scalability/bak-50-persons-ranges-4-80 and
+# tento.bak-20261221-w6-4-10-50-persons). 55-64 friends has only 24 persons.
+SG_RANGES = [(5, 14), (15, 24), (25, 34), (35, 44), (45, 54)]
+SCALABILITY = {}
+for _k in HOP_BOUNDS:
+    assert "ACYCLIC 1..3" in WORKLOAD["W1"]["query"][0]
+    SCALABILITY[f"HOP{_k}"] = {
+        "db": WORKLOAD["W1"]["db"], "ablations": WORKLOAD["W1"]["ablations"], "hops": _k,
+        "query": [WORKLOAD["W1"]["query"][0].replace("ACYCLIC 1..3", f"ACYCLIC 1..{_k}")]}
+for _i, (_lo, _hi) in enumerate(SG_RANGES, 1):
+    SCALABILITY[f"SG{_i}"] = {"db": "ldbc.lbdb", "friends": (_lo, _hi),
+                              "query": [friends_subgraph_query(_lo, _hi)]}

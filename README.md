@@ -271,8 +271,9 @@ starts without answers. The script writes one record per run and skips the recor
 a stopped series can be restarted with the same command. Useful options:
 
 - `--queries W1 SM7 SE11`: only these queries (W1–W24 are the paper's workload, SM1–SM10 SemBench's
-  Movie scenario, SE1–SE14 its E-Commerce scenario). Without the option the script runs W1–W22;
-  the queries on images (W23, W24) and SemBench's queries run only when named.
+  Movie scenario, SE1–SE14 its E-Commerce scenario, HOP1–HOP5 and SG1–SG5 the scalability
+  experiments below). Without the option the script runs W1–W22; the queries on images (W23, W24),
+  SemBench's queries and the scalability queries run only when named.
 - `--configs default no_path_pruning`: the ablations, each of which switches one optimization off
   (`no_limit_stop`, `no_path_pruning`, `no_join_rewrite`, `no_path_rewrite`, `no_decomposition`,
   `no_batching`, `no_vector_batching`, `no_share_cache`, `pushdown`); a query without the ablation
@@ -315,6 +316,26 @@ writes the LaTeX tables of the evaluation from the records and prints a summary.
 answer against the ground truth of its data set or, where there is none, against the reference
 answers. <!-- TODO: the script reads ~/lbug_data/paper_eval; say how to point it at results/ -->
 
+### Scalability
+
+The two scalability experiments run Tentō alone. `HOP1`–`HOP5` are W1 with routes of up to one to
+five flights. `SG1`–`SG5` are W6 on persons with 5–14, 15–24, 25–34, 35–44 and 45–54 friends, 50
+persons each, so that the subgraph given to the LLM grows; `SG1` is W6 itself.
+
+```bash
+OPENROUTER_API_KEY=... python3 scripts/paper/run_tento.py --models g38 h55 \
+    --queries HOP1 HOP2 HOP3 HOP4 HOP5 SG1 SG2 SG3 SG4 SG5 \
+    --data ~/lbug_data/demo --out results/scalability
+python3 scripts/paper/scalability_report.py --models g38 h55
+python3 scripts/paper/make_scalability_figs.py
+```
+
+`scalability_report.py` prints the median of the runs of each query and writes them to
+`scalability.csv`; `make_scalability_figs.py` draws the paper's two figures from that file as TikZ.
+The report reads the records from `~/lbug_data/paper_eval/scalability` (the constant `OUT` at its
+top). It scores `HOP1`–`HOP5` against the reference answers of W1, restricted to the airports that
+routes of the given length can reach, and `SG1`–`SG5` against the friendships in the data.
+
 ## The records in `results/`
 
 | Folder | Runs |
@@ -324,6 +345,7 @@ answers. <!-- TODO: the script reads ~/lbug_data/paper_eval; say how to point it
 | `results/bigquery_graph/` | BigQuery, with the queries written as graph queries (the runs that the paper reports) |
 | `results/bigquery/` | BigQuery, earlier runs with the queries written in SQL |
 | `results/sembench_movie/tento/`, `results/sembench_ecomm/tento/` | Tentō on SemBench |
+| `results/scalability/` | Tentō on the scalability queries (`HOP1`–`HOP5`, `SG1`–`SG5`), three runs with each LLM |
 | `results/reference/` | Reference answers of Claude Opus 5.5 for the queries whose data has no ground truth (W1, W14's years, W21) |
 | `results/export/` | Ground truth that we computed from the data (W5, W9) |
 
