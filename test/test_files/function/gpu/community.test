@@ -1,0 +1,42 @@
+-DATASET CSV EMPTY
+
+--
+
+-CASE GpuLouvain
+# Two 4-cliques {0..3} and {4..7} joined by the edge 3 - 4, plus isolated node 8; edge directions
+# and the parallel edge are ignored. backend := 'auto' runs on the GPU when there is one.
+-STATEMENT CREATE NODE TABLE P(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE K(FROM P TO P);
+---- ok
+-STATEMENT UNWIND range(0, 8) AS i CREATE (:P {id: i});
+---- ok
+-STATEMENT UNWIND [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3], [3, 2],
+                   [4, 5], [4, 6], [4, 7], [5, 6], [5, 7], [6, 7], [3, 4]] AS e
+           MATCH (a:P {id: e[1]}), (b:P {id: e[2]}) CREATE (a)-[:K]->(b);
+---- ok
+-STATEMENT CALL project_graph('G', ['P'], ['K']);
+---- ok
+-STATEMENT CALL gpu_louvain('G') RETURN node.id, louvain_id ORDER BY node.id;
+---- 9
+0|0
+1|0
+2|0
+3|0
+4|1
+5|1
+6|1
+7|1
+8|2
+-STATEMENT CALL gpu_louvain('G') WITH node AS n1, louvain_id AS v1
+           CALL gpu_louvain('G', backend := 'cpu') WITH n1, v1, node AS n2, louvain_id AS v2
+           WHERE id(n1) = id(n2) RETURN count(*), sum(CASE WHEN v1 = v2 THEN 1 ELSE 0 END);
+---- 1
+9|9
+# No phase: every node is its own community.
+-STATEMENT CALL gpu_louvain('G', maxPhases := 0) RETURN count(DISTINCT louvain_id);
+---- 1
+9
+-STATEMENT CALL gpu_louvain('G', maxIterations := 0) RETURN *;
+---- error
+Binder exception: maxIterations must be a positive integer.

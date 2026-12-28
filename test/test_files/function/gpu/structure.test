@@ -1,0 +1,109 @@
+-DATASET CSV EMPTY
+
+--
+
+-CASE GpuStructure
+# backend := 'auto' runs on the GPU in a CUDA build with a device and on the CPU otherwise; the
+# expected values hold for both, and the comparisons below check GPU against CPU node by node.
+# Dense node indices: P(0..6) = 0..6, C(x, y) = 7, 8.
+-STATEMENT CREATE NODE TABLE P(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE NODE TABLE C(name STRING PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE K(FROM P TO P);
+---- ok
+-STATEMENT CREATE REL TABLE L(FROM P TO C);
+---- ok
+-STATEMENT UNWIND range(0, 6) AS i CREATE (:P {id: i});
+---- ok
+-STATEMENT CREATE (:C {name: 'x'}), (:C {name: 'y'});
+---- ok
+# Cycle 0 -> 1 -> 2 -> 0 with a parallel edge 0 -> 1, cycle 3 <-> 4 reached from 2, self-loop on 5,
+# triangles (0, 1, 2) and (1, 2, x), node 6 without edges.
+-STATEMENT UNWIND [[0, 1], [0, 1], [1, 2], [2, 0], [2, 3], [3, 4], [4, 3], [5, 5]] AS e
+           MATCH (a:P {id: e[1]}), (b:P {id: e[2]}) CREATE (a)-[:K]->(b);
+---- ok
+-STATEMENT UNWIND [{p: 1, c: 'x'}, {p: 2, c: 'x'}, {p: 5, c: 'y'}] AS e
+           MATCH (a:P {id: e.p}), (b:C {name: e.c}) CREATE (a)-[:L]->(b);
+---- ok
+-STATEMENT CALL project_graph('G', ['P', 'C'], ['K', 'L']);
+---- ok
+-STATEMENT CALL gpu_wcc('G') RETURN coalesce(cast(node.id AS STRING), node.name) AS n, group_id ORDER BY n;
+---- 9
+0|0
+1|0
+2|0
+3|0
+4|0
+5|5
+6|6
+x|0
+y|5
+-STATEMENT CALL gpu_scc('G') RETURN coalesce(cast(node.id AS STRING), node.name) AS n, group_id ORDER BY n;
+---- 9
+0|0
+1|0
+2|0
+3|3
+4|3
+5|5
+6|6
+x|7
+y|8
+# Degrees count out- and in-edges, the parallel edge twice and the self-loop twice.
+-STATEMENT CALL gpu_k_core('G') RETURN coalesce(cast(node.id AS STRING), node.name) AS n, k_degree ORDER BY n;
+---- 9
+0|2
+1|2
+2|2
+3|2
+4|2
+5|2
+6|0
+x|2
+y|1
+-STATEMENT CALL gpu_triangle_count('G') RETURN coalesce(cast(node.id AS STRING), node.name) AS n, triangles ORDER BY n;
+---- 9
+0|1
+1|2
+2|2
+3|0
+4|0
+5|0
+6|0
+x|1
+y|0
+# The default backend agrees with the CPU reference on every node.
+-STATEMENT CALL gpu_wcc('G') WITH node AS n1, group_id AS v1
+           CALL gpu_wcc('G', backend := 'cpu') WITH n1, v1, node AS n2, group_id AS v2
+           WHERE id(n1) = id(n2) RETURN count(*), sum(CASE WHEN v1 = v2 THEN 1 ELSE 0 END);
+---- 1
+9|9
+-STATEMENT CALL gpu_scc('G') WITH node AS n1, group_id AS v1
+           CALL gpu_scc('G', backend := 'cpu') WITH n1, v1, node AS n2, group_id AS v2
+           WHERE id(n1) = id(n2) RETURN count(*), sum(CASE WHEN v1 = v2 THEN 1 ELSE 0 END);
+---- 1
+9|9
+-STATEMENT CALL gpu_k_core('G') WITH node AS n1, k_degree AS v1
+           CALL gpu_k_core('G', backend := 'cpu') WITH n1, v1, node AS n2, k_degree AS v2
+           WHERE id(n1) = id(n2) RETURN count(*), sum(CASE WHEN v1 = v2 THEN 1 ELSE 0 END);
+---- 1
+9|9
+-STATEMENT CALL gpu_triangle_count('G') WITH node AS n1, triangles AS v1
+           CALL gpu_triangle_count('G', backend := 'cpu') WITH n1, v1, node AS n2, triangles AS v2
+           WHERE id(n1) = id(n2) RETURN count(*), sum(CASE WHEN v1 = v2 THEN 1 ELSE 0 END);
+---- 1
+9|9
+# Node predicates remove nodes 5 and 6 together with their edges.
+-STATEMENT CALL project_graph('H', {'P': 'n.id < 5'}, ['K']);
+---- ok
+-STATEMENT CALL gpu_scc('H') RETURN node.id, group_id ORDER BY node.id;
+---- 5
+0|0
+1|0
+2|0
+3|3
+4|3
+-STATEMENT CALL gpu_wcc('H', foo := 1) RETURN *;
+---- error
+Binder exception: Unknown optional parameter: foo
