@@ -209,7 +209,7 @@ WORKLOAD = {
         "RETURN properties(nodes(p), 'code') AS route, "
         "llm_score('{M}', 'This is a trip by plane, given by the IATA codes of its airports: {{p}}. "
         "How well does the city where the trip stops between its first and its last airport let "
-        "a traveller experience Aztec history and culture?') AS aztec "
+        "a traveler experience Aztec history and culture?') AS aztec "
         "ORDER BY aztec DESC LIMIT 5;"]},
     # 10 Stateful traversal
     "W6": {"feature": 10, "db": "ldbc.lbdb", "posts": W6_POSTS, "query": [

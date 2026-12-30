@@ -51,7 +51,7 @@ TITLES = {
     "W3": "Semantic predicate on a whole path: routes from JFK on which every stop is in "
            "Europe.",
     "W4": "Semantic ranking of whole paths: the five routes of two flights from New York to South "
-           "America whose stop best lets a traveller experience Aztec culture.",
+           "America whose stop best lets a traveler experience Aztec culture.",
     "W6": "Stateful traversal: reply threads under 100 posts that change subject at most once.",
     "W7": "Subgraph as LLM input: the three friends of a person with the most friendships among "
           "them.",
