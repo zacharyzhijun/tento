@@ -7,7 +7,7 @@ unchanged to the upstream (OpenRouter or REALLMS) with the caller's Authorizatio
 appends one JSON line per request to the log: the current tag, the model, the HTTP status, the
 seconds and the token counts the upstream reported. The runner sets the tag before each run:
 
-    POST /_tag  {"tag": "W11-lotus-g38-run1"}
+    POST /_tag  {"tag": "W12-lotus-g38-run1"}
 
 The proxy also treats every system the same way when the upstream refuses or fails a request.
 OpenRouter limits Gemini 3.8 Flash to 300 requests a minute per account, and the systems react to
@@ -255,7 +255,7 @@ def main():
     if args.reasoning_exclude:
         reasoning["exclude"] = True
     # Connections are accepted in a process of their own. FlockMTL opens 300-400 connections
-    # within half a second on W15, W1 and W2 (2026-11-14), and macOS caps the listen backlog at
+    # within half a second on W16, W1 and W2 (2026-11-14), and macOS caps the listen backlog at
     # kern.ipc.somaxconn (128). The stock server starts a thread per connection inside its accept
     # loop, so the backlog overflowed and the kernel dropped connections (FlockMTL fails the
     # whole query: "Empty streaming response ... HTTP 0"). An accept loop in this process that

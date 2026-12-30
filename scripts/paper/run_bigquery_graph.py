@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs W1, W2, W11-W20 (not W17), W23 and W24 on BigQuery as graph queries (GQL inside
+"""Runs W1, W2, W12-W21 (not W18), W24 and W25 on BigQuery as graph queries (GQL inside
 GRAPH_TABLE):
 BigQuery supports property graphs, so the queries of the workload are written with its graph
 patterns, and its AI functions sit where the Cypher of Tento puts llm().
@@ -46,52 +46,52 @@ G = f"`{rb.DATASET}."
 MOVIES, LDBC, FLIGHTS = G + "movies_graph`", G + "ldbc_graph`", G + "flights_graph`"
 SHYAMALAN = ("MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) "
              "WHERE p.name = 'Shyamalan, M. Night' AND w.role = 'director'")
-# W16 leaves out the reviews without a text, as the Tentō query does (W11, W13, W14
-# and W24 no longer leave them out; all four were run again).
+# W17 leaves out the reviews without a text, as the Tentō query does (W12, W14, W15
+# and W25 no longer leave them out; all four were run again).
 SHYAMALAN_TEXT = SHYAMALAN + " AND r.text IS NOT NULL"
 PERSON = 35184372089981
 
 QUERIES = {
-    "W11": f"SELECT * FROM GRAPH_TABLE({MOVIES} {SHYAMALAN} "
+    "W12": f"SELECT * FROM GRAPH_TABLE({MOVIES} {SHYAMALAN} "
           f"RETURN r.id AS id, AI.IF(({q(NEGATIVE + ' Review: ')}, r.text), {E}) AS negative)",
-    "W12": f"SELECT * FROM GRAPH_TABLE({MOVIES} MATCH (m:Movie) WHERE m.plot IS NOT NULL "
+    "W13": f"SELECT * FROM GRAPH_TABLE({MOVIES} MATCH (m:Movie) WHERE m.plot IS NOT NULL "
           "ORDER BY m.id LIMIT 500 "
           f"RETURN m.id AS id, AI.GENERATE(CONCAT({q(GENRE + ' Plot: ')}, m.plot), {E}).result "
           "AS genre)",
-    "W13": f"SELECT * FROM GRAPH_TABLE({MOVIES} {SHYAMALAN} "
+    "W14": f"SELECT * FROM GRAPH_TABLE({MOVIES} {SHYAMALAN} "
           f"AND AI.IF(({q(NEGATIVE + ' Review: ')}, r.text), {E}) "
           "RETURN m.title AS title, COUNT(*) AS negative_reviews GROUP BY title ORDER BY title)",
-    "W19": f"SELECT * FROM GRAPH_TABLE({LDBC} "
+    "W20": f"SELECT * FROM GRAPH_TABLE({LDBC} "
           f"MATCH (p:Person {{id: {PERSON}}})-[:knows]-(:Person)-[:knows]-(f:Person)"
           "<-[:Post_hasCreator]-(po:Post) "
           f"WHERE f.id <> {PERSON} AND po.content <> '' "
           f"AND AI.IF(({q(ATHLETE + ' Post: ')}, po.content), {E}) "
           "RETURN DISTINCT po.id AS id LIMIT 5)",
-    "W23": "SELECT id, info.genre, info.year FROM GRAPH_TABLE("
+    "W24": "SELECT id, info.genre, info.year FROM GRAPH_TABLE("
           f"{MOVIES} MATCH (m:Movie) WHERE m.plot IS NOT NULL ORDER BY m.id LIMIT 500 "
           "RETURN m.id AS id, AI.GENERATE(CONCAT("
           f"{q('Give the main genre (one word) and the release year of the movie. Title: ')}, "
           f"m.title, ' Plot: ', m.plot), {E}, output_schema => 'genre STRING, year INT64') "
           "AS info)",
-    "W14": f"SELECT * FROM GRAPH_TABLE({MOVIES} {SHYAMALAN} "
+    "W15": f"SELECT * FROM GRAPH_TABLE({MOVIES} {SHYAMALAN} "
           f"RETURN m.title AS title, AI.AGG(r.text, {q(SUMMARY)}, {E}) AS summary GROUP BY title)",
-    "W15": f"SELECT * FROM GRAPH_TABLE({MOVIES} MATCH (r:Review) WHERE r.text IS NOT NULL "
+    "W16": f"SELECT * FROM GRAPH_TABLE({MOVIES} MATCH (r:Review) WHERE r.text IS NOT NULL "
           f"RETURN r.id AS id, AI.SCORE(({q(HOW_NEGATIVE + ' Review: ')}, r.text), {E}) AS score "
           "ORDER BY score DESC LIMIT 5)",
-    "W16": f"SELECT * FROM GRAPH_TABLE({MOVIES} {SHYAMALAN_TEXT} "
+    "W17": f"SELECT * FROM GRAPH_TABLE({MOVIES} {SHYAMALAN_TEXT} "
           f"RETURN m.title AS title, AVG(AI.SCORE(({q(LIKED + ' Review: ')}, r.text), {E})) "
           "AS score GROUP BY title ORDER BY score DESC)",
-    "W20": f"SELECT * FROM GRAPH_TABLE({FLIGHTS} MATCH (a:Airport), (c:Country) "
+    "W21": f"SELECT * FROM GRAPH_TABLE({FLIGHTS} MATCH (a:Airport), (c:Country) "
            f"WHERE a.code IN ({', '.join(q(x) for x in TWELVE)}) "
            f"AND AI.IF(({q(IN_COUNTRY + ' IATA code: ')}, a.code, ' Country: ', c.name), {E}) "
            "RETURN a.code AS code, c.name AS name)",
-    "W24": f"SELECT * FROM GRAPH_TABLE({MOVIES} MATCH (r:Review)-[:REVIEWS]->(m:Movie) "
+    "W25": f"SELECT * FROM GRAPH_TABLE({MOVIES} MATCH (r:Review)-[:REVIEWS]->(m:Movie) "
            "WHERE r.critic = 'James Berardinelli' "
            f"AND AI.IF(({q(NEG_OF_MOVIE + ' Movie: ')}, m.title, ' Review: ', r.text), {E}) "
            "RETURN r.id AS id)",
-    # The new W18: the credits of the first 50 movies by id whose role is a job
+    # The new W19: the credits of the first 50 movies by id whose role is a job
     # behind the camera.
-    "W18": f"SELECT * FROM GRAPH_TABLE({MOVIES} MATCH (m:Movie) ORDER BY m.id LIMIT 50 "
+    "W19": f"SELECT * FROM GRAPH_TABLE({MOVIES} MATCH (m:Movie) ORDER BY m.id LIMIT 50 "
            "MATCH (p:Person)-[w:WORKED_ON]->(m) "
            f"WHERE AI.IF(({q(BEHIND + ' Role: ')}, w.role), {E}) "
            "RETURN m.title AS title, w.role AS role)",
@@ -109,8 +109,8 @@ QUERIES = {
            f"-[e:FLIGHT WHERE {ask(DOMESTIC, 'e.src', 'e.dst')}]->{{1,2}}(t:Airport) "
            "RETURN DISTINCT t.code AS code)",
 }
-THREE = ["W11", "W12", "W23", "W14", "W16", "W20", "W24", "W18", "W19"]
-ONCE = ["W1", "W2", "W13", "W15"]
+THREE = ["W12", "W13", "W24", "W15", "W17", "W21", "W25", "W19", "W20"]
+ONCE = ["W1", "W2", "W14", "W16"]
 
 # SemBench Movie as graph queries, like Tento's Cypher of them (workload.py,
 # SEMBENCH_MOVIE): sembench_graph has one Review node per row of sb_reviews (key rid, the row
@@ -259,7 +259,7 @@ def run_one(client, name, k, budget, lag):
             except Exception:  # noqa: BLE001 - Monitoring hiccup: try again later
                 continue
             # No answered request for ten minutes (2026-12-13: Vertex AI refused every request
-            # from 19:00 on, and W13 and W15 waited for their two-hour cap without an answer).
+            # from 19:00 on, and W14 and W16 waited for their two-hour cap without an answer).
             now = time.time()
             stalled = False
             if now - started > 900:

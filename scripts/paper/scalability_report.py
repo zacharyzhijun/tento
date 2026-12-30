@@ -12,7 +12,7 @@ From 1..3 on this is the reference itself, since no further airport of it is rea
 SGk (a subgraph of growing size as the input of the LLM): per subgraph, the input and output
 tokens, the cost and the seconds, and the quality: the share of the (up to three) named friends
 that are right, a friend being right if they have friendships among the others, at least as many
-as the friend with the third most. The rule of the central members of W9, with one difference:
+as the friend with the third most. The rule of the central members of W10, with one difference:
 the share is taken of the number of friends that can be right when fewer than three can (a small
 subgraph in which only one or two friends have a friendship), and a subgraph without any
 friendship is left out.

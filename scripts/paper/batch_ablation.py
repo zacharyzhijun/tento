@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Rows per request: Tentō with 1, 4, 16 (the default) and 64 rows in one model request, on Haiku 5.5
-(an ablation study on Haiku only). W11 and W24 ask yes or no; W12 and W23 ask for
-open answers (a genre; a genre and a year), W4 for a country. Neo4j and Memgraph send one row a
+(an ablation study on Haiku only). W12 and W25 ask yes or no; W13 and W24 ask for
+open answers (a genre; a genre and a year), W5 for a country. Neo4j and Memgraph send one row a
 request; their medians on Haiku are the reference. Not part of Tables 3 and 4.
 
-Runs: run_tento.py --models h55 --queries W11 W24 W12 W23 W4 \\
+Runs: run_tento.py --models h55 --queries W12 W25 W13 W24 W5 \\
           --configs default batch4 batch1 batch64 no_batching --runs 3 \\
           --out ~/lbug_data/paper_eval/tento_batch_check
 Each cell: the median over the runs, the quality with its range over the runs.
@@ -25,7 +25,7 @@ import make_eval_table as t  # noqa: E402
 E = os.path.expanduser("~/lbug_data/paper_eval")
 OUT = f"{E}/tento_batch_check"
 MODEL = "h55"
-QUERIES = ["W11", "W24", "W12", "W23", "W4"]
+QUERIES = ["W12", "W25", "W13", "W24", "W5"]
 ROWS = {"batch1": 1, "no_batching": 1, "batch4": 4, "default": 16, "batch64": 64}
 
 

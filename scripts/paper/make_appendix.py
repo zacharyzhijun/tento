@@ -29,20 +29,20 @@ from make_eval_table import (GRAPH_QUERIES, NOT_IN_PAPER, ROW_QUERIES, UNSUPPORT
 OUT = os.path.abspath(os.path.join(HERE, "..", "..", "..", "paper", "sections",
                                    "appendix_queries.tex"))
 TITLES = {
-    "W11": "Semantic projection: is each review of one director's films negative?",
-    "W12": "Semantic projection: the genre of 500 movies, from their plots.",
-    "W13": "Semantic selection: the negative reviews of one director's films, counted per film.",
-    "W19": "Semantic selection under LIMIT: five posts of friends of friends that mention an "
+    "W12": "Semantic projection: is each review of one director's films negative?",
+    "W13": "Semantic projection: the genre of 500 movies, from their plots.",
+    "W14": "Semantic selection: the negative reviews of one director's films, counted per film.",
+    "W20": "Semantic selection under LIMIT: five posts of friends of friends that mention an "
           "athlete.",
-    "W23": "Several typed outputs: the genre and the release year of 500 movies.",
-    "W14": "Semantic aggregation: one sentence per film on what the critics think.",
-    "W15": "Semantic score: the five most negative of 83,706 reviews.",
-    "W16": "Semantic score and aggregation: one director's films ranked by the average score of "
+    "W24": "Several typed outputs: the genre and the release year of 500 movies.",
+    "W15": "Semantic aggregation: one sentence per film on what the critics think.",
+    "W16": "Semantic score: the five most negative of 83,706 reviews.",
+    "W17": "Semantic score and aggregation: one director's films ranked by the average score of "
           "their reviews.",
-    "W17": "Table generation: the US film maturity ratings.",
-    "W20": "Semantic join: twelve airports and the country each lies in.",
-    "W24": "Semantic selection over two variables: the negative reviews of one critic.",
-    "W18": "Semantic selection on a property of an edge: the credits of 50 movies for a job "
+    "W18": "Table generation: the US film maturity ratings.",
+    "W21": "Semantic join: twelve airports and the country each lies in.",
+    "W25": "Semantic selection over two variables: the negative reviews of one critic.",
+    "W19": "Semantic selection on a property of an edge: the credits of 50 movies for a job "
            "behind the camera.",
     "W1": "Semantic predicates in a recursive pattern: routes of one to three flights from New "
            "York through cities that exhibit Van Gogh.",
@@ -50,19 +50,21 @@ TITLES = {
            "endpoints: domestic flights from Honolulu.",
     "W3": "Semantic predicate on a whole path: routes from JFK on which every stop is in "
            "Europe.",
-    "W5": "Stateful traversal: reply threads under 100 posts that change subject at most once.",
-    "W6": "Subgraph as LLM input: the three friends of a person with the most friendships among "
+    "W4": "Semantic ranking of whole paths: the five routes of two flights from New York to South "
+           "America whose stop best lets a traveller experience Aztec culture.",
+    "W6": "Stateful traversal: reply threads under 100 posts that change subject at most once.",
+    "W7": "Subgraph as LLM input: the three friends of a person with the most friendships among "
           "them.",
-    "W7": "Subgraph as LLM input: a summary and the central members of a community.",
-    "W4": "Writing answers back: the country of 296 airports.",
-    "W10": "Building a graph from a description: the LLM designs the schema, and the engine "
+    "W8": "Subgraph as LLM input: a summary and the central members of a community.",
+    "W5": "Writing answers back: the country of 296 airports.",
+    "W11": "Building a graph from a description: the LLM designs the schema, and the engine "
            "creates and fills it (universities, professors and their research areas).",
-    "W8": "Semantic aggregation over paths: one summary of each of 100 reply threads.",
-    "W9": "Semantic aggregation over a subgraph: what the members of each of 20 groups have in "
+    "W9": "Semantic aggregation over paths: one summary of each of 100 reply threads.",
+    "W10": "Semantic aggregation over a subgraph: what the members of each of 20 groups have in "
            "common, and the group's central members.",
-    "W21": "Images as LLM input, with vector candidates: which of 500 product images fit each "
+    "W22": "Images as LLM input, with vector candidates: which of 500 product images fit each "
            "of 10 long product descriptions.",
-    "W22": "Images as LLM input: the pairs of 28 products that show the same kind of object in "
+    "W23": "Images as LLM input: the pairs of 28 products that show the same kind of object in "
            "the same dominant colour.",
 }
 # The system's SemBench queries: what each one asks.
@@ -100,7 +102,7 @@ TITLES.update({
             "and show white socks, with vector candidates.",
 })
 # How the quality of a query is scored: one sentence under the query's title.
-# Since 2026-12-20 every query W1-W24 has one, since the captions of the tables no longer
+# Since 2026-12-20 every query W1-W25 has one, since the captions of the tables no longer
 # say it; the rules are those of make_eval_table.quality.
 SCORING = {
     "W1": "Scored by F1 over the end airports of the returned routes, against the end airports "
@@ -108,64 +110,65 @@ SCORING = {
     "W2": "Scored by F1 over the returned airports, against the airports that one or two flights "
           "within the United States reach from Honolulu, by the country that OpenFlights records "
           "for each airport.",
-    "W6": "Scored by the share of the three named friends that are right, averaged over the "
+    "W7": "Scored by the share of the three named friends that are right, averaged over the "
           "persons: a friend is right if they have at least as many friendships among the other "
           "friends as the friend with the third most. Where fewer than three friends can be "
           "right, the share is taken of that number, and a person whose friends have no "
           "friendship among them is left out. Section~\\ref{sec:eval-scalability} runs this "
           "query on persons with more friends.",
-    "W4": "Scored by accuracy: the share of the 296 airports whose written country is the one "
+    "W5": "Scored by accuracy: the share of the 296 airports whose written country is the one "
           "that OpenFlights records, where different names of one country count as equal.",
-    "W10": "Not scored: the LLM chooses the schema and the entities, so there is no single right "
+    "W11": "Not scored: the LLM chooses the schema and the entities, so there is no single right "
           "graph.",
-    "W8": "Not scored: the summaries are free text.",
-    "W9": "Scored per group by the share of right answers among the country and the three "
+    "W9": "Not scored: the summaries are free text.",
+    "W10": "Scored per group by the share of right answers among the country and the three "
            "central members, averaged over the 20 groups. The country is right if it is the "
            "country of the group's company; a member is right if it has friends in the group, at "
            "least as many as the member with the third most.",
-    "W11": "Scored by accuracy against the sentiment labels of the dataset, over the reviews "
+    "W12": "Scored by accuracy against the sentiment labels of the dataset, over the reviews "
            "with a text.",
-    "W12": "Scored by accuracy against the genre labels of the dataset: an answer is right if it "
+    "W13": "Scored by accuracy against the genre labels of the dataset: an answer is right if it "
            "is one of the movie's labelled genres, and the movies without a label are left out.",
-    "W13": "Scored by 1 minus the relative error of the counts: the sum over the films of the "
+    "W14": "Scored by 1 minus the relative error of the counts: the sum over the films of the "
            "difference to the number of reviews that the dataset labels negative, divided by the "
            "number of these reviews.",
-    "W19": "Scored by precision: the share of the five returned posts that mention an athlete "
+    "W20": "Scored by precision: the share of the five returned posts that mention an athlete "
            "according to Claude Opus~5.5, asked one post per request.",
-    "W23": "Scored by the mean of the genre accuracy, as in W12, and of the share of the movies "
+    "W24": "Scored by the mean of the genre accuracy, as in W13, and of the share of the movies "
            "whose year is the one that Claude Opus~5.5 gives, asked one movie per request.",
-    "W14": "Not scored: the query summarizes movie reviews, for which precision and recall are "
+    "W15": "Not scored: the query summarizes movie reviews, for which precision and recall are "
            "difficult to define.",
-    "W15": "Scored by precision: the share of the five returned reviews that the dataset labels "
+    "W16": "Scored by precision: the share of the five returned reviews that the dataset labels "
            "negative.",
-    "W16": "Scored by the share of the pairs of films that the query ranks in the same order as "
+    "W17": "Scored by the share of the pairs of films that the query ranks in the same order as "
            "their share of reviews that the dataset labels positive.",
-    "W17": "Scored by F1 over the returned ratings, against G, PG, PG-13, R and NC-17.",
-    "W20": "Scored by F1 over the returned pairs of airport and country, against the country that "
+    "W18": "Scored by F1 over the returned ratings, against G, PG, PG-13, R and NC-17.",
+    "W21": "Scored by F1 over the returned pairs of airport and country, against the country that "
            "OpenFlights records for each of the twelve airports.",
-    "W24": "Scored by F1 over the returned reviews, against the critic's reviews that the dataset "
+    "W25": "Scored by F1 over the returned reviews, against the critic's reviews that the dataset "
            "labels negative.",
-    "W21": "Scored by F1 over the returned pairs of description and image, where the right image "
+    "W22": "Scored by F1 over the returned pairs of description and image, where the right image "
            "of a description is the one of its own product.",
-    "W22": "Scored by F1 over the returned ordered pairs, against the pairs of products with the "
+    "W23": "Scored by F1 over the returned ordered pairs, against the pairs of products with the "
            "same article type and base colour in the dataset.",
-    "W18": "Scored by F1 over the returned tuples of movie and role, where every role of the data "
+    "W19": "Scored by F1 over the returned tuples of movie and role, where every role of the data "
            "but actress counts as a job behind the camera.",
+    "W4": "Not scored: the scores are a subjective judgment, and the data has no reference ranking.",
     "W3": "Scored by F1 against the routes whose stops after JFK all lie in Europe, by a table of "
            "the airports' continents (the UN geoscheme, with Russia divided at the Urals and Turkey "
            "at the Bosporus; Cyprus, Madeira and the Canary Islands count as Europe, the Caucasus "
            "states do not).",
-    "W5": "Scored by F1 over the triples of post, comment and number of subject changes, against "
+    "W6": "Scored by F1 over the triples of post, comment and number of subject changes, against "
            "the same traversal in Python, in which a reply changes the subject when neither of the "
            "two messages contains the other's first clause (``About~X'').",
     # Scored since 2026-12-22: the query returns the members' ids.
-    "W7": "Scored by the share of the three named central members that are right: a member is "
+    "W8": "Scored by the share of the three named central members that are right: a member is "
            "right if they have at least as many friendships inside the community as the member "
            "with the third most. The query returns the ids of the community's members for this "
            "check; the summary is free text and is not scored.",
 }
 # Feature 14, images as model input: a subsection of their own, with LOTUS's and
-# FlockMTL's W21 and W22 since they run them (2026-11-16); BigQuery could express them but does not.
+# FlockMTL's W22 and W23 since they run them (2026-11-16); BigQuery could express them but does not.
 IMAGE_FEATURE = 14
 SHARED = ["NEGATIVE", "GENRE", "ATHLETE", "SUMMARY", "HOW_NEGATIVE", "LIKED", "IN_COUNTRY",
           "NEG_OF_MOVIE", "BEHIND", "YESNO", "TWELVE", "SQL_SHYAMALAN", "SQL_FOF_POSTS",
@@ -189,7 +192,7 @@ def listing(code, caption):
 
 
 def tento(name):
-    # The settings of the configuration in the tables come first (W21: semantic_join_knn = 3);
+    # The settings of the configuration in the tables come first (W22: semantic_join_knn = 3);
     # {EXT} is the repository's extension directory, as run_tento.py fills it in.
     spec = WORKLOAD.get(name) or SEMBENCH_MOVIE.get(name) or SEMBENCH_ECOMM[name]
     statements = (spec.get("ablations", {}).get("default", []) + spec.get("setup", [])
@@ -220,7 +223,7 @@ def shorten(sql):
 
 
 def bigquery(name):
-    """BigQuery's query: since 2026-12-13 W1, W2, W11-W20, W23 and W24 as graph queries (run_bigquery_graph.py),
+    """BigQuery's query: since 2026-12-13 W1, W2, W12-W21, W24 and W25 as graph queries (run_bigquery_graph.py),
     with the property graph named without its project and dataset and a line for each MATCH,
     WHERE and RETURN; the SQL of run_bigquery.py for the others."""
     if name in rqg.QUERIES:
@@ -290,8 +293,8 @@ def main():
     nq = rb.neo4j_queries()
     iq = rb.ipdb_queries()
     # Without the questions and fragments that only the queries outside the paper use
-    # (make_eval_table.NOT_IN_PAPER, 2026-12-21: W24's NEG_OF_MOVIE, W19's ATHLETE and SQL_FOF_POSTS).
-    only_removed = {"W24": ["NEG_OF_MOVIE"], "W19": ["ATHLETE", "SQL_FOF_POSTS"]}
+    # (make_eval_table.NOT_IN_PAPER, 2026-12-21: W25's NEG_OF_MOVIE, W20's ATHLETE and SQL_FOF_POSTS).
+    only_removed = {"W25": ["NEG_OF_MOVIE"], "W20": ["ATHLETE", "SQL_FOF_POSTS"]}
     gone = {n for q, names in only_removed.items() if q in NOT_IN_PAPER for n in names}
     shared = "\n".join(f"{n} = {getattr(rb, n)!r}" for n in SHARED if n not in gone)
     parts = [
@@ -307,38 +310,38 @@ def main():
         "expressions. BigQuery runs each query as a graph query: a GQL pattern inside "
         "\\texttt{GRAPH\\_TABLE} over a property graph that it defines on the same tables "
         "(\\texttt{movies\\_graph} with the nodes \\texttt{Person}, \\texttt{Movie} and "
-        # ldbc_graph was W19's alone (make_eval_table.NOT_IN_PAPER, 2026-12-21).
-        + ("\\texttt{Review} " if "W19" in NOT_IN_PAPER else
+        # ldbc_graph was W20's alone (make_eval_table.NOT_IN_PAPER, 2026-12-21).
+        + ("\\texttt{Review} " if "W20" in NOT_IN_PAPER else
            "\\texttt{Review}, \\texttt{ldbc\\_graph} with \\texttt{Person} and \\texttt{Post}, ") +
         # sembench_graph: the graph of BigQuery's SemBench Movie queries, listed since 2026-12-22.
         "\\texttt{flights\\_graph} with \\texttt{Airport} and \\texttt{Country}, and "
         "\\texttt{sembench\\_graph} with \\texttt{Movie} and \\texttt{Review}), with "
         "its AI functions where \\sys{} has \\texttt{llm()}:\n",
         listing(shared, "Questions and SQL fragments shared by the baselines (Python)"),
-        # The sentence on W24 leaves with the query (make_eval_table.NOT_IN_PAPER, 2026-12-21).
-        ("" if "W24" in NOT_IN_PAPER else
-         "iPDB runs W24 with its join decomposition turned off "
+        # The sentence on W25 leaves with the query (make_eval_table.NOT_IN_PAPER, 2026-12-21).
+        ("" if "W25" in NOT_IN_PAPER else
+         "iPDB runs W25 with its join decomposition turned off "
          "(\\texttt{SET disabled\\_optimizers = 'join\\_decomposition'}): this rewrite asks "
          "the LLM to split a semantic predicate over two tables into one task per table, and on "
-         "W24 the plan it builds fails with an internal error. ") +
+         "W25 the plan it builds fails with an internal error. ") +
         "iPDB's HTTP timeout is set to the "
         "two-hour cap of a run (\\texttt{SET GLOBAL http\\_timeout = 7200}); with the default of "
         "30\\,s it sends a slow request again and fails after three retries. FlockMTL sends W1, "
-        "W2 and W15 straight to OpenRouter, with its own rate limit for Gemini~3.8 Flash "
+        "W2 and W16 straight to OpenRouter, with its own rate limit for Gemini~3.8 Flash "
         "(\\texttt{rate\\_limit} 280 requests a minute), and counts their calls itself.\n",
     ]
-    # W25 (a graph built from images) is not in the paper since 2026-12-06.
-    dropped = {"W25"}
+    # W26 (a graph built from images) is not in the paper since 2026-12-06.
+    dropped = {"W26"}
     images = [n for n in WORKLOAD if WORKLOAD[n].get("feature") == IMAGE_FEATURE
               and n not in dropped]
     # In the order of the numbers, the queries on the structure of the graph
-    # (W1-W10, Table 4) before the queries on tuples (W11-W20, Table 5). A query that only Tentō
+    # (W1-W11, Table 4) before the queries on tuples (W12-W21, Table 5). A query that only Tentō
     # expresses has only its listing; a system for which the tables mark a query as not
     # expressible has none.
     systems = {"LOTUS (Python)": "lotus", "FlockMTL (SQL)": "flock", "iPDB (SQL)": "ipdb",
                "Memgraph (Cypher)": "memgraph", "Neo4j (Cypher)": "neo4j"}
-    for title, names in (("Queries on the Structure of the Graph (W1--W10)", GRAPH_QUERIES),
-                         ("Queries on Tuples (W11--W20)", ROW_QUERIES)):
+    for title, names in (("Queries on the Structure of the Graph (W1--W11)", GRAPH_QUERIES),
+                         ("Queries on Tuples (W12--W21)", ROW_QUERIES)):
         parts.append(f"\\subsection{{{title}}}\n")
         for name in names:
             parts.append(heading(name))
@@ -350,7 +353,7 @@ def main():
                                  bigquery(name)),
                                 ("Memgraph (Cypher)", memgraph(name, mq)),
                                 ("Neo4j (Cypher)", nq.get(name))):
-                # Memgraph's W23, W14, W16 and Neo4j's W16 count as not
+                # Memgraph's W24, W15, W17 and Neo4j's W17 count as not
                 # expressible (make_eval_table.UNSUPPORTED); their text completions are left out.
                 system = systems.get(label)
                 if system and name in UNSUPPORTED[system]:
@@ -359,7 +362,7 @@ def main():
                     parts.append(listing(code, label))
     if images:
         parts.append("\\subsection{Queries on Images}\n")
-        parts.append("W21 and W22 run on SemBench's sample of 500 products of its e-commerce "
+        parts.append("W22 and W23 run on SemBench's sample of 500 products of its e-commerce "
                      "scenario. LOTUS and FlockMTL pass images to the LLM and run them as below; "
                      "BigQuery could express them but does not run them.\n")
         for name in images:
@@ -384,8 +387,8 @@ def main():
                  "The Movie queries run on a graph with a node for "
                  "each of SemBench's 116 movies and 2,000 review tuples and a \\texttt{REVIEWS} "
                  "edge from each review to its movie, the E-Commerce queries on the "
-                 "products, descriptions and images of W21 and W22. SE8 and SE14 turn on "
-                 "the vector candidates of Section~\\ref{sec:rowops}, as W21 does.\n")
+                 "products, descriptions and images of W22 and W23. SE8 and SE14 turn on "
+                 "the vector candidates of Section~\\ref{sec:rowops}, as W22 does.\n")
     # The Movie queries also with LOTUS's programs and BigQuery's, Memgraph's and Neo4j's queries,
     # in the order of the listings of the workload's queries.
     parts.append(listing(lotus_sembench_shared(), SM_LOTUS_SHARED))
@@ -403,7 +406,7 @@ def main():
                 if code:
                     parts.append(listing(code, label))
     with open(OUT, "w") as f:
-        # LOTUS's functions are named after their queries (def w14), so they follow the numbers.
+        # LOTUS's functions are named after their queries (def w15), so they follow the numbers.
         text = paper_numbers("\n".join(parts))
         f.write(re.sub(r"\bdef w(\d+)\(", lambda m: "def " + paper_numbers("W" + m.group(1)).lower()
                        + "(", text))

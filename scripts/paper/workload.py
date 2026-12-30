@@ -52,10 +52,10 @@ def macro_statement(name):
     return f"CREATE MACRO {name}() AS {{{', '.join(fields)}}};"
 
 
-# Rows per request: first a check on W12 and W23 (does Tentō's batching, 16 rows
+# Rows per request: first a check on W13 and W24 (does Tentō's batching, 16 rows
 # a request by default, lower its quality on open answers?), then an ablation study on Haiku only:
-# 1, 4, 16 (default) and 64 rows a request on W11 and W24 (yes or no) and W12 and W23 (open answers),
-# with W4 as the counterexample (its no_batching is 1 row). Not in Tables 3 and 4.
+# 1, 4, 16 (default) and 64 rows a request on W12 and W25 (yes or no) and W13 and W24 (open answers),
+# with W5 as the counterexample (its no_batching is 1 row). Not in Tables 3 and 4.
 BATCH_CHECK = {"batch1": ["CALL llm_batch_size=1;"], "batch4": ["CALL llm_batch_size=4;"],
                "batch64": ["CALL llm_batch_size=64;"]}
 
@@ -70,14 +70,14 @@ THREAD_PROMPT = ("We follow a forum thread from a post down through its replies 
                  "and the message discuss no subject in common, the subject changes once more. "
                  "Give the new count as {state STRING} (just the number).")
 
-# The 100 start posts of W5, as in the G3 evaluation (scripts/llm/eval_g3.py, step3).
-W5_POSTS = ("MATCH (p:Post)<-[:replyOf_Post]-(c:Comment)<-[:replyOf_Comment*2..2]-(d:Comment) "
+# The 100 start posts of W6, as in the G3 evaluation (scripts/llm/eval_g3.py, step3).
+W6_POSTS = ("MATCH (p:Post)<-[:replyOf_Post]-(c:Comment)<-[:replyOf_Comment*2..2]-(d:Comment) "
              "WHERE p.content STARTS WITH 'About ' AND c.content STARTS WITH 'About ' AND "
              "d.content STARTS WITH 'About ' WITH DISTINCT p ORDER BY p.id LIMIT 100 RETURN p.id;")
 
 # The friends of a person and the friendships among them as one subgraph, for the SG_PERSONS
 # persons with the lowest ids among those with lo to hi friends; the LLM names the three friends
-# with the most friendships among the others, which the graph decides. W6 and the subgraph-size
+# with the most friendships among the others, which the graph decides. W7 and the subgraph-size
 # experiment (SCALABILITY) share it.
 # 50. The first runs took 36, the number of persons with 81-160 friends, a
 # range that the paper does not show; those runs are in scalability/bak-36-persons and
@@ -100,56 +100,56 @@ def friends_subgraph_query(lo, hi):
 
 WORKLOAD = {
     # 1 Semantic projection
-    # no_vector_batching: Table 9's "Batching across vectors" since 2026-12-21 (W11 in place of
+    # no_vector_batching: Table 9's "Batching across vectors" since 2026-12-21 (W12 in place of
     # the query on one critic's reviews, which left the paper).
-    "W11": {"feature": 1, "db": "semantic_movies.lbdb", "ablations": {
+    "W12": {"feature": 1, "db": "semantic_movies.lbdb", "ablations": {
         **BATCH_CHECK, "no_vector_batching": ["CALL semantic_batching=false;"]}, "query": [
         f"MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE {SHYAMALAN} "
         f"RETURN r.id, llm('{{M}}', '{NEGATIVE}') AS negative;"]},
-    "W12": {"feature": 1, "db": "semantic_movies.lbdb", "ablations": BATCH_CHECK, "query": [
+    "W13": {"feature": 1, "db": "semantic_movies.lbdb", "ablations": BATCH_CHECK, "query": [
         "MATCH (m:Movie) WHERE m.plot IS NOT NULL WITH m ORDER BY m.id LIMIT 500 "
         "RETURN m.id, llm('{M}', 'What is the main {genre STRING} (one word) of the movie with "
         "the plot {{m.plot}}?') AS genre;"]},
     # 2 Semantic selection
-    "W13": {"feature": 2, "db": "semantic_movies.lbdb", "query": [
+    "W14": {"feature": 2, "db": "semantic_movies.lbdb", "query": [
         f"MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE {SHYAMALAN} "
         f"AND llm('{{M}}', '{NEGATIVE}') RETURN m.title, count(*) AS negative_reviews "
         "ORDER BY m.title;"]},
     # pushdown (2026-11-23, ablation table): the placement of the first version, where the
     # semantic predicate goes to the scan of the posts, below the joins, and cannot stop early.
-    "W19": {"feature": 2, "db": "ldbc.lbdb", "ablations": {"no_limit_stop": [
+    "W20": {"feature": 2, "db": "ldbc.lbdb", "ablations": {"no_limit_stop": [
         "CALL semantic_limit=false;"], "pushdown": ["CALL semantic_placement='PUSHDOWN';"]},
         "query": [
         "MATCH (p:Person)-[:knows]-(:Person)-[:knows]-(f:Person)<-[:Post_hasCreator]-(post:Post) "
         "WHERE p.id = 35184372089981 AND f.id <> 35184372089981 AND post.content <> '' AND "
         "llm('{M}', 'Does the post {{post.content}} mention an athlete (a sports player)? "
         "{yes BOOLEAN}') RETURN post.id, f.firstName + ' ' + f.lastName AS author LIMIT 5;"]},
-    # 3 Several outputs. Not in the paper (it was W14 until the scripts took the paper's numbers).
-    "W23": {"feature": 3, "db": "semantic_movies.lbdb", "ablations": BATCH_CHECK, "query": [
+    # 3 Several outputs. Not in the paper.
+    "W24": {"feature": 3, "db": "semantic_movies.lbdb", "ablations": BATCH_CHECK, "query": [
         "MATCH (m:Movie) WHERE m.plot IS NOT NULL WITH m ORDER BY m.id LIMIT 500 "
         "WITH m, llm('{M}', 'Give the main {genre STRING} (one word) and the release "
         "{year INT64} of the movie {{m.title}} with the plot {{m.plot}}') AS info "
         "RETURN m.id, info.genre AS genre, info.year AS year;"]},
     # 4 Semantic aggregation
-    "W14": {"feature": 4, "db": "semantic_movies.lbdb", "query": [
+    "W15": {"feature": 4, "db": "semantic_movies.lbdb", "query": [
         f"MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE {SHYAMALAN} "
         "RETURN m.title, count(r.text) AS reviews, llm_agg(r.text, '{M}', 'These are reviews of "
         "one film. Summarize in one {sentence STRING} what the critics think of it.') AS summary;"]},
     # 5 Semantic score
-    "W15": {"feature": 5, "db": "semantic_movies.lbdb", "ablations": {"no_limit_stop": [
+    "W16": {"feature": 5, "db": "semantic_movies.lbdb", "ablations": {"no_limit_stop": [
         "CALL semantic_limit=false;"]}, "query": [
         "MATCH (r:Review) WHERE r.text IS NOT NULL RETURN r.id, llm_score('{M}', 'How negative "
         "is this movie review? {{r.text}}') AS s ORDER BY s DESC LIMIT 5;"]},
-    "W16": {"feature": 5, "db": "semantic_movies.lbdb", "query": [
+    "W17": {"feature": 5, "db": "semantic_movies.lbdb", "query": [
         f"MATCH (p:Person)-[w:WORKED_ON]->(m:Movie)<-[:REVIEWS]-(r:Review) WHERE {SHYAMALAN} "
         "AND r.text IS NOT NULL RETURN m.title, avg(llm_score('{M}', 'How much did the reviewer "
         "like the movie? {{r.text}}', 1, 5)) AS score ORDER BY score DESC;"]},
     # 6 Table generation
-    "W17": {"feature": 6, "db": "semantic_movies.lbdb", "query": [
+    "W18": {"feature": 6, "db": "semantic_movies.lbdb", "query": [
         "CALL llm_generate('{M}', 'List the US film maturity ratings (MPAA) as {label STRING} "
         "with a short {description STRING}') RETURN *;"]},
     # 7 Semantic join
-    "W20": {"feature": 7, "db": "flights_country.lbdb", "ablations": {"no_join_rewrite": [
+    "W21": {"feature": 7, "db": "flights_country.lbdb", "ablations": {"no_join_rewrite": [
         "CALL semantic_join_decomposition=false;"]}, "query": [
         "MATCH (a:Airport), (c:Country) WHERE a.code IN ['JFK', 'LHR', 'CDG', 'NRT', 'SYD', "
         "'GRU', 'YYZ', 'FRA', 'MAD', 'DEL', 'JNB', 'MEX'] AND llm('{M}', 'Is the airport with "
@@ -157,17 +157,17 @@ WORKLOAD = {
         "RETURN a.code, c.name ORDER BY a.code;"]},
     # no_vector_batching (2026-11-23, ablation table): no ACCUMULATE below the semantic
     # predicate, so that its rows arrive one per vector and each becomes a request.
-    # Not in the paper (it was W19 until the scripts took the paper's numbers).
-    "W24": {"feature": 7, "db": "semantic_movies.lbdb", "ablations": {
+    # Not in the paper.
+    "W25": {"feature": 7, "db": "semantic_movies.lbdb", "ablations": {
         **BATCH_CHECK, "no_vector_batching": ["CALL semantic_batching=false;"]}, "query": [
         "MATCH (r:Review)-[:REVIEWS]->(m:Movie) WHERE r.critic = 'James Berardinelli' AND "
         "llm('{M}', 'Does the movie review {{r.text}} of the movie {{m.title}} express a "
         "negative opinion of it? {yes BOOLEAN}') RETURN r.id;"]},
-    # 2 Semantic selection on a property of an edge (the new W18; the queries
+    # 2 Semantic selection on a property of an edge (the new W19; the queries
     # after it moved up by one). The credits (WORKED_ON) of the first 50 movies by id: 2,819 edges,
     # 1,793 with a role, 10 distinct roles. The answer: every role but 'actress' is a job behind
     # the camera (1,385 tuples).
-    "W18": {"feature": 2, "db": "semantic_movies.lbdb", "query": [
+    "W19": {"feature": 2, "db": "semantic_movies.lbdb", "query": [
         "MATCH (m:Movie) WITH m ORDER BY m.id LIMIT 50 MATCH (p:Person)-[w:WORKED_ON]->(m) "
         "WHERE llm('{M}', 'Is {{w.role}} a job behind the camera? {yes BOOLEAN}') "
         "RETURN m.title, w.role;"]},
@@ -197,22 +197,36 @@ WORKLOAD = {
         "MATCH p = (s:Airport)-[f:FLIGHT* ACYCLIC 1..2]->(t:Airport) WHERE s.code = 'JFK' AND "
         "llm('{M}', 'Is {{p}} a trip on which every stop after the start is an airport located "
         "in Europe? {yes BOOLEAN}') RETURN properties(nodes(p), 'code') AS route;"]},
+    # Semantic scoring of whole paths (2026-12-29): each route of two flights from New York to
+    # South America is one input of llm_score, and the five routes with the highest scores are
+    # returned; the search for them stops once five routes have the highest possible score.
+    "W4": {"feature": 9, "db": "flights_code.lbdb", "query": [
+        "MATCH p = (s:Airport)-[f:FLIGHT* ACYCLIC 2..2]->(t:Airport) "
+        "WHERE llm('{M}', 'Does the airport with IATA code {{s.code}} serve New York City? "
+        "{yes BOOLEAN}') "
+        "AND llm('{M}', 'Is the airport with IATA code {{t.code}} located in South America? "
+        "{yes BOOLEAN}') "
+        "RETURN properties(nodes(p), 'code') AS route, "
+        "llm_score('{M}', 'This is a trip by plane, given by the IATA codes of its airports: {{p}}. "
+        "How well does the city where the trip stops between its first and its last airport let "
+        "a traveller experience Aztec history and culture?') AS aztec "
+        "ORDER BY aztec DESC LIMIT 5;"]},
     # 10 Stateful traversal
-    "W5": {"feature": 10, "db": "ldbc.lbdb", "posts": W5_POSTS, "query": [
+    "W6": {"feature": 10, "db": "ldbc.lbdb", "posts": W6_POSTS, "query": [
         "MATCH (p:Post)<-[r:replyOf_Post|:replyOf_Comment* 1..4 (edge, node | STATE state = "
         f"llm('{{M}}', '{THREAD_PROMPT}') INITIAL '0' WHERE state <> '2' AND "
         "start_node(edge).content STARTS WITH \"About \" AND end_node(edge).content STARTS WITH "
         "\"About \")]-(c:Comment) WHERE p.id IN {POSTS} RETURN p.id, c.id, state;"]},
     # 11 Subgraphs as model input
-    # W6: the query of the subgraph-size experiment (SCALABILITY below) at its
-    # smallest range, SG_PERSONS persons with 5 to 14 friends. Until then W6 asked all 384 such persons
+    # W7: the query of the subgraph-size experiment (SCALABILITY below) at its
+    # smallest range, SG_PERSONS persons with 5 to 14 friends. Until then W7 asked all 384 such persons
     # "Is there a friend who knows none of the other friends?" (records of that query:
     # ~/lbug_data/paper_eval/tento.bak-20261221-w6-isolated-friend).
-    "W6": {"feature": 11, "db": "ldbc.lbdb", "query": [friends_subgraph_query(5, 14)]},
-    # W7 returns the ids of the community's members since 2026-12-22,
+    "W7": {"feature": 11, "db": "ldbc.lbdb", "query": [friends_subgraph_query(5, 14)]},
+    # W8 returns the ids of the community's members since 2026-12-22,
     # so that the central members the LLM names can be checked against the friendships inside
-    # the community (make_eval_table.w7_score). The LLM's input is unchanged.
-    "W7": {"feature": 11, "db": "ldbc.lbdb", "query": [
+    # the community (make_eval_table.w8_score). The LLM's input is unchanged.
+    "W8": {"feature": 11, "db": "ldbc.lbdb", "query": [
         "CALL project_graph('kg', ['Person'], ['knows']);",
         "CALL gpu_louvain('kg') WITH node, louvain_id WITH louvain_id, collect(node) AS ms, "
         "collect(id(node)) AS ids, collect(node.id) AS pids WHERE size(ms) >= 20 AND "
@@ -227,39 +241,39 @@ WORKLOAD = {
         "{central LIST<STRING>} members (full names of those with the most friendships inside "
         "the community).') AS answer;"]},
     # 12 Writing answers back
-    "W4": {"feature": 12, "db": "flights_code.lbdb", "ablations": {"no_batching": [
+    "W5": {"feature": 12, "db": "flights_code.lbdb", "ablations": {"no_batching": [
         "CALL llm_batch_size=1;"], "batch4": BATCH_CHECK["batch4"],
         "batch64": BATCH_CHECK["batch64"]}, "setup": [
         "ALTER TABLE Airport ADD country STRING;"], "query": [
         "MATCH (a:Airport) WHERE a.code < 'ATZ' SET a.country = llm('{M}', 'In which "
         "{country STRING} is the airport with IATA code {{a.code}}?');",
         "MATCH (a:Airport) WHERE a.country IS NOT NULL RETURN a.code, a.country;"]},
-    # W10: the model designs the schema of the graph from a
+    # W11: the model designs the schema of the graph from a
     # description, and the engine creates the tables and fills them (llm_build_graph.cpp). The
-    # earlier W10 wrote the schema and the three fill statements by hand (results moved to
+    # earlier W11 wrote the schema and the three fill statements by hand (results moved to
     # tento.bak-20261115-w19-v1). The last result is the rows of every table it built.
-    "W10": {"feature": 12, "db": "kg.lbdb", "needs": ["LLM_BUILD_GRAPH"], "query": [
+    "W11": {"feature": 12, "db": "kg.lbdb", "needs": ["LLM_BUILD_GRAPH"], "query": [
         "CALL llm_build_graph('{M}', '3 universities in Indiana, USA that are classified as R1 "
         "(very high research activity), with their city; for each university, 2 well-known "
         "computer science professors currently on its faculty, with the main research area of "
         "each professor');"]},
     # 13 Semantic aggregation over the structure of the graph (docs/llm_graph_agg.md). `needs`:
     # functions the engine must have; run_tento.py skips the query on an engine without them.
-    # W8: each of W5's threads (a post and every reply below it) summarized as one structure.
-    "W8": {"feature": 13, "db": "ldbc.lbdb", "posts": W5_POSTS, "needs": ["LLM_PATH_AGG"],
+    # W9: each of W6's threads (a post and every reply below it) summarized as one structure.
+    "W9": {"feature": 13, "db": "ldbc.lbdb", "posts": W6_POSTS, "needs": ["LLM_PATH_AGG"],
             "query": [
         "MATCH p = (post:Post)<-[:replyOf_Post|:replyOf_Comment* 1..8]-(:Comment) "
         "WHERE post.id IN {POSTS} RETURN post.id, count(*) AS replies, llm_path_agg(p, '{M}', "
         "'This is a forum thread: a post and the replies under it. Summarize in one "
         "{sentence STRING} what the thread is about and how people reacted.', ['content']) "
         "AS summary ORDER BY post.id;"]},
-    # W9: the employees of each company with 20 to 40 of them (20 groups), as the subgraph of
+    # W10: the employees of each company with 20 to 40 of them (20 groups), as the subgraph of
     # the employees and the friendships among them. The model is not told what the group is.
     # LDBC draws names by country, so the country of the company is a commonality to find; the
     # central members can be checked against the degrees inside the group. (Louvain finds only
-    # one community of 20 to 100 people in this graph, the one of W7; interest groups of that
+    # one community of 20 to 100 people in this graph, the one of W8; interest groups of that
     # size have almost no friendships among their members.)
-    "W9": {"feature": 13, "db": "ldbc.lbdb", "needs": ["LLM_SG_AGG"], "query": [
+    "W10": {"feature": 13, "db": "ldbc.lbdb", "needs": ["LLM_SG_AGG"], "query": [
         "MATCH (o:Organisation)<-[:workAt]-(m:Person) WITH o, collect(DISTINCT m) AS ms, "
         "count(DISTINCT m) AS members WHERE members >= 20 AND members <= 40 "
         "UNWIND ms AS m OPTIONAL MATCH (m)-[e:knows]->(:Person) "
@@ -271,8 +285,8 @@ WORKLOAD = {
         "'gender', 'browserUsed']) AS answer ORDER BY company;"]},
     # 14 Images as inputs (2026-11-15: tests of the image inputs, not in the paper's
     # tables). `test`: run_tento.py runs the query only when it is named in --queries. The
-    # engine must have {{x, IMAGE}} (llm_image.cpp) and, for W25, images := in llm_build_graph.
-    # W21 (test): a join of descriptions and images that uses the image vectors as its join
+    # engine must have {{x, IMAGE}} (llm_image.cpp) and, for W26, images := in llm_build_graph.
+    # W22 (test): a join of descriptions and images that uses the image vectors as its join
     # index. As SemBench ecomm Q8 on SemBench's own sample of 500 products of the Fashion Product
     # Images dataset (sf500, made by SemBench's download.py; ecomm_sf500.lbdb, products.json in
     # ~/lbug_data/ecomm_sf500, the images in ~/lbug_data/paper_eval/sembench_ecomm;
@@ -284,7 +298,7 @@ WORKLOAD = {
     # top-k search of the image index from each long description (VECTOR_KNN_JOIN; the filtered
     # side is the source) and asks the model about those candidate pairs only; no_index judges all
     # 5,000 pairs. Ground truth: each description fits its own product's image.
-    "W21": {"feature": 14, "db": "ecomm_sf500.lbdb", "test": True,
+    "W22": {"feature": 14, "db": "ecomm_sf500.lbdb", "test": True,
             "ablations": {"default": ["CALL semantic_join_knn=3;"],
                           "knn1": ["CALL semantic_join_knn=1;"],
                           "no_index": ["CALL semantic_join_knn=0;"]},
@@ -292,7 +306,7 @@ WORKLOAD = {
         "MATCH (d:ProductText), (i:Image) WHERE size(d.description) >= 2000 AND llm('{M}', "
         "'The image {{i.file, IMAGE}} fits the description: {{d.title}} {{d.description}} "
         "{fits BOOLEAN}') RETURN d.id, i.id ORDER BY d.id, i.id;"]},
-    # W22 (test): an image join whose predicate is an equality in disguise, as SemBench ecomm Q9 on
+    # W23 (test): an image join whose predicate is an equality in disguise, as SemBench ecomm Q9 on
     # sf500: the products under 800 in one of six plain colours, every ordered pair of
     # different products judged on its two images (same kind of object, same dominant colour).
     # Join decomposition (on by default) asks the model, at plan time, whether the question splits
@@ -305,7 +319,7 @@ WORKLOAD = {
     # instruction sets how fine the labels are.
     # no_decomposition judges all 756 pairs. Ground truth: the same article_type and
     # base_colour.
-    "W22": {"feature": 14, "db": "ecomm_sf500.lbdb", "test": True,
+    "W23": {"feature": 14, "db": "ecomm_sf500.lbdb", "test": True,
             "ablations": {"no_decomposition": ["CALL semantic_join_decomposition=false;"]},
             "query": [
         "MATCH (a:Product), (b:Product) WHERE a.id <> b.id AND a.price < 800 AND b.price < 800 "
@@ -318,7 +332,7 @@ WORKLOAD = {
         "There might be other objects in the images. Only focus on the main object. Base your "
         "comparison solely on object type and overall surface color. {{a.image, IMAGE}} "
         "{{b.image, IMAGE}} {same BOOLEAN}') RETURN a.id, b.id ORDER BY a.id, b.id;"]},
-    # W25 (test): a graph built from images (llm_build_graph with images :=) on the first 100
+    # W26 (test): a graph built from images (llm_build_graph with images :=) on the first 100
     # images of Visual Genome v1.2 (vg100.lbdb; images and annotations in ~/lbug_data/vg100, the
     # annotations in gt.json, kept out of the database so that no table name collides with the
     # model's design). The description is the one that found the most relationships in the
@@ -329,7 +343,7 @@ WORKLOAD = {
     # starts from nothing. The last two statements return what was built, for the evaluation.
     # images16 (2026-11-23, ablation table): up to 16 images in a request, as before
     # llm_batch_images limited a request to four distinct images.
-    "W25": {"feature": 14, "db": "vg100.lbdb", "test": True, "needs": ["LLM_BUILD_GRAPH"],
+    "W26": {"feature": 14, "db": "vg100.lbdb", "test": True, "needs": ["LLM_BUILD_GRAPH"],
             "ablations": {"images16": ["CALL llm_batch_images=16;"]},
             "setup": ["CALL llm_persistent_cache=true;"], "query": [
         "CALL llm_build_graph('{M}', 'a scene graph of each photo: every visible object "
@@ -393,9 +407,9 @@ SEMBENCH_MOVIE = {
 # SemBench E-Commerce (sembench_ecomm.py; SemBench's own sample sf_500; SEi is its
 # query Qi): the prompts are SemBench's BigQuery queries (files/ecomm/queries/dialects/bigquery),
 # with Tentō's typed outputs; their relational pre-filters are kept as traditional predicates.
-# The data are ecomm_sf500.lbdb (build_ecomm_lbdb.py), the database of W21 and W22: Product with SemBench's attributes and the
+# The data are ecomm_sf500.lbdb (build_ecomm_lbdb.py), the database of W22 and W23: Product with SemBench's attributes and the
 # image file, and, for the joins of descriptions and images (SE8, SE14), ProductText and Image with
-# their vectors and HNSW indexes, as in W21. A classification names its categories in the prompt
+# their vectors and HNSW indexes, as in W22. A classification names its categories in the prompt
 # and asks for one of them, since BigQuery's AI.CLASSIFY lists them. Kept out of WORKLOAD, as
 # SEMBENCH_MOVIE; run_tento.py runs them when named.
 _EC = "ecomm_sf500.lbdb"
@@ -469,7 +483,7 @@ SEMBENCH_ECOMM = {
             "second product description is: {{b.title}} - {{b.description}} {same BOOLEAN}")
         + " RETURN a.id, b.id;"]},
     # SE8 and SE14 join descriptions and images with the image index proposing three candidates
-    # per description, as W21 (the setting is off unless a query turns it on).
+    # per description, as W22 (the setting is off unless a query turns it on).
     "SE8": {"db": _EC, "setup": [
         "LOAD EXTENSION '{EXT}/vector/build/libvector.lbug_extension';",
         "CALL semantic_join_knn=3;"], "query": [
@@ -566,8 +580,8 @@ SEMBENCH_ECOMM = {
 #   the routes that the engine counts grow by a factor of about 27 a hop.
 # SGk: a subgraph as the input of the LLM, of growing size: the friends of a person and the
 #   friendships among them, for the SG_PERSONS persons with the lowest ids among those with a number
-#   of friends in the k-th range (friends_subgraph_query). SG1 is W6. The question has an answer
-#   that the graph decides at every size (W6's question until 2026-12-21, "is there a friend who
+#   of friends in the k-th range (friends_subgraph_query). SG1 is W7. The question has an answer
+#   that the graph decides at every size (W7's question until 2026-12-21, "is there a friend who
 #   knows none of the other friends", is true of nearly every large subgraph).
 # Bounds: 1..5. A probe on 2026-12-21 (Haiku, answers kept) counted 64,358 routes for 1..3,
 # 2,108,101 for 1..4 (7 s) and 66,889,180 for 1..5 (54 s, 2.7 GB); 1..6 ended with "Buffer manager

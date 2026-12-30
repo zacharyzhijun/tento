@@ -183,9 +183,9 @@ The two commands end with `[  PASSED  ] 49 tests.` and `[  PASSED  ] 37 tests.`
 ## Reproducing the experiments
 
 The experiments call commercial LLMs, so they cost money and their results vary from run to run;
-the paper reports the median of three runs. Our last series of Tentō's runs on the queries without images (72
-configurations of query, LLM and ablation, three runs each) cost about 150 US dollars at the list
-prices of December 2026: about 13 dollars for the queries as they are, the rest for the ablations
+the paper reports the median of three runs. Our last series of Tentō's runs on the queries without images (74
+configurations of query, LLM and ablation, three runs each) cost about 157 US dollars at the list
+prices of December 2026: about 17 dollars for the queries as they are, the rest for the ablations
 that switch an optimization off.
 
 ### LLMs
@@ -206,20 +206,20 @@ keys (`scripts/paper/workload.py`, `MODELS`):
 The runner expects one database file per data set in one folder (`--data`, by default
 `~/lbug_data/demo`). No data set is redistributed here; each is built from its source.
 
-The queries carry the numbers of the paper: W1–W10 use semantic operators on the structure of the
-graph (recursive patterns, whole paths, subgraphs, writing back, building a graph), W11–W20 use
-them on tuples, and W21 and W22 pass images to the LLM. Within each group the queries of one data
+The queries carry the numbers of the paper: W1–W11 use semantic operators on the structure of the
+graph (recursive patterns, whole paths, subgraphs, writing back, building a graph), W12–W21 use
+them on tuples, and W22 and W23 pass images to the LLM. Within each group the queries of one data
 set are next to each other. `scripts/paper/workload.py` holds every query with its number; its
-W23–W25 are further queries that the paper does not report.
+W24–W26 are further queries that the paper does not report.
 
 | Database | Queries | Source | Built by |
 |---|---|---|---|
-| `semantic_movies.lbdb` | W11–W18, W23, W24 | SemanticMovies, from the [iPDB repository](https://github.com/purduedb/iPDb) (`benchmark/semantic_benchmark/data`) | `scripts/llm/load_semantic_movies.py` |
-| `flights.lbdb`, `flights_code.lbdb`, `flights_country.lbdb` | W1, W2 (`flights`); W3, W4 (`flights_code`); W20 (`flights_country`) | [OpenFlights](https://github.com/jpatokal/openflights) (`airports.dat`, `routes.dat`; Open Database License) | `scripts/llm/load_openflights.py`, then the commands below |
-| `ldbc.lbdb` | W5–W9, W19 | LDBC SNB at scale factor 0.1 (`dataset/ldbc-sf01` of LadybugDB's test data) | the commands below |
-| `kg.lbdb` | W10 | an empty database | the commands below |
+| `semantic_movies.lbdb` | W12–W19, W24, W25 | SemanticMovies, from the [iPDB repository](https://github.com/purduedb/iPDb) (`benchmark/semantic_benchmark/data`) | `scripts/llm/load_semantic_movies.py` |
+| `flights.lbdb`, `flights_code.lbdb`, `flights_country.lbdb` | W1, W2 (`flights`); W3–W5 (`flights_code`); W21 (`flights_country`) | [OpenFlights](https://github.com/jpatokal/openflights) (`airports.dat`, `routes.dat`; Open Database License) | `scripts/llm/load_openflights.py`, then the commands below |
+| `ldbc.lbdb` | W6–W10, W20 | LDBC SNB at scale factor 0.1 (`dataset/ldbc-sf01` of LadybugDB's test data) | the commands below |
+| `kg.lbdb` | W11 | an empty database | the commands below |
 | `sembench_movie.lbdb` | SM1–SM10 | [SemBench](https://github.com/SemBench/SemBench), scenario `movie`, `sf_2000` | `scripts/paper/sembench_movie.py prepare` |
-| `ecomm_sf500.lbdb` | W21, W22, SE1–SE14 | SemBench, scenario `ecomm`, its sample `sf_500` of the Fashion Product Images data set | `scripts/paper/build_ecomm_lbdb.py` |
+| `ecomm_sf500.lbdb` | W22, W23, SE1–SE14 | SemBench, scenario `ecomm`, its sample `sf_500` of the Fashion Product Images data set | `scripts/paper/build_ecomm_lbdb.py` |
 
 ```bash
 D=~/lbug_data/demo; mkdir -p $D/openflights
@@ -246,7 +246,7 @@ printf "CREATE NODE TABLE Airport(code STRING PRIMARY KEY);\nCREATE REL TABLE FL
 L=$PWD/dataset/ldbc-sf01
 { cat $L/schema.cypher; sed "s|\"\([A-Za-z_0-9]*\.csv\)\"|\"$L/\1\"|" $L/copy.cypher; } | $LBUG $D/ldbc.lbdb -b
 
-# The empty database of W10
+# The empty database of W11
 printf "CREATE NODE TABLE University(name STRING PRIMARY KEY, city STRING);\nCREATE NODE TABLE Professor(name STRING PRIMARY KEY, field STRING);\nCREATE NODE TABLE Student(name STRING PRIMARY KEY);\nCREATE NODE TABLE Company(name STRING PRIMARY KEY);\nCREATE REL TABLE FACULTY_AT(FROM Professor TO University);\nCREATE REL TABLE ADVISED(FROM Professor TO Student);\nCREATE REL TABLE WORKS_AT(FROM Student TO Company);\n" \
     | $LBUG $D/kg.lbdb -b
 
@@ -271,10 +271,10 @@ Each run works on a fresh copy of its database with the answer store switched of
 starts without answers. The script writes one record per run and skips the records that exist, so
 a stopped series can be restarted with the same command. Useful options:
 
-- `--queries W1 SM7 SE11`: only these queries (W1–W22 are the paper's workload, SM1–SM10 SemBench's
+- `--queries W1 SM7 SE11`: only these queries (W1–W23 are the paper's workload, SM1–SM10 SemBench's
   Movie scenario, SE1–SE14 its E-Commerce scenario, HOP1–HOP5 and SG1–SG5 the scalability
-  experiments below). Without the option the script runs W1–W20, W23 and W24; the queries on
-  images (W21, W22), SemBench's queries and the scalability queries run only when named.
+  experiments below). Without the option the script runs W1–W21, W24 and W25; the queries on
+  images (W22, W23), SemBench's queries and the scalability queries run only when named.
 - `--configs default no_path_pruning`: the ablations, each of which switches one optimization off
   (`no_limit_stop`, `no_path_pruning`, `no_join_rewrite`, `no_path_rewrite`, `no_decomposition`,
   `no_batching`, `no_vector_batching`, `no_share_cache`, `pushdown`); a query without the ablation
@@ -310,7 +310,7 @@ into Memgraph as empty strings.
 BigQuery runs the queries as graph queries (GQL) over property graphs that are declared on its
 tables, with its AI functions inside the patterns: `scripts/paper/run_bigquery_graph.py`. The
 tables and the same questions in SQL are in `scripts/paper/run_bigquery.py`.
-`scripts/paper/run_bigquery_images.py` does the same for the two queries on images (W21, W22) and
+`scripts/paper/run_bigquery_images.py` does the same for the two queries on images (W22, W23) and
 for SemBench's E-Commerce queries; it copies the images to a private bucket of the project. All
 three need a Google Cloud project of your own, named in the environment variable
 `TENTO_BQ_PROJECT`.
@@ -328,8 +328,8 @@ answers. <!-- TODO: the script reads ~/lbug_data/paper_eval; say how to point it
 ### Scalability
 
 The two scalability experiments run Tentō alone. `HOP1`–`HOP5` are W1 with routes of up to one to
-five flights. `SG1`–`SG5` are W6 on persons with 5–14, 15–24, 25–34, 35–44 and 45–54 friends, 50
-persons each, so that the subgraph given to the LLM grows; `SG1` is W6 itself.
+five flights. `SG1`–`SG5` are W7 on persons with 5–14, 15–24, 25–34, 35–44 and 45–54 friends, 50
+persons each, so that the subgraph given to the LLM grows; `SG1` is W7 itself.
 
 ```bash
 OPENROUTER_API_KEY=... python3 scripts/paper/run_tento.py --models g38 h55 \
@@ -358,8 +358,8 @@ need beside the data sets:
 
 | Folder | Content |
 |---|---|
-| `results/reference/` | Reference answers of Claude Opus 5.5 for the queries whose data has no ground truth (W1, W19, the years of W23) |
-| `results/export/` | Ground truth that we computed from the data (W5, W9) |
+| `results/reference/` | Reference answers of Claude Opus 5.5 for the queries whose data has no ground truth (W1, W20, the years of W24) |
+| `results/export/` | Ground truth that we computed from the data (W6, W10) |
 
 ## License
 

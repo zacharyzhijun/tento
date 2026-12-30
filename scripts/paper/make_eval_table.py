@@ -26,8 +26,8 @@ cost, then shortest time; Tables 4-6 the median for Tentō too since 2026-11-18)
 - Cost: the tokens at the model's OpenRouter list price, the same for every system (Vertex AI bills
   Gemini 3.8 Flash at the same price).
 - Quality: against the ground truth of the exported data (see quality()). Queries whose reference
-  answers come from a reference model at the end of the experiments (W19, W1) or whose scorer is not
-  written yet show "pending"; summaries (W14, W8) and the generated graph (W10) have no score.
+  answers come from a reference model at the end of the experiments (W20, W1) or whose scorer is not
+  written yet show "pending"; summaries (W15, W9) and the generated graph (W11) have no score.
 - A run that reached the two-hour cap is a timeout; a query whose first run timed out runs once.
 
 Usage:
@@ -61,12 +61,11 @@ SYSTEMS = [("lotus", "LOTUS"), ("flock", "FlockMTL"), ("ipdb", "iPDB"),
 # Not run on a model: iPDB's batched requests carry a JSON-schema field that
 # Anthropic's API rejects (HTTP 400), so it falls back to one call per row on Haiku 5.5.
 SKIPPED = {("ipdb", "h55")}
-# W18: the semantic selection on a property of an edge, which every system runs.
-# W23 (the genre and the year of 500 movies) and W24 (the negative reviews of one critic) are not
+# W19: the semantic selection on a property of an edge, which every system runs.
+# W24 (the genre and the year of 500 movies) and W25 (the negative reviews of one critic) are not
 # in the paper since 2026-12-21. They and their records stay; the tables and the appendix leave
-# them out. Since 2026-12-28 the scripts and the records carry the paper's numbers (until then the
-# two queries were W14 and W19, and the later queries were one or two numbers higher).
-NOT_IN_PAPER = {"W23", "W24"}
+# them out. Since 2026-12-28 the scripts and the records carry the paper's numbers.
+NOT_IN_PAPER = {"W24", "W25"}
 
 
 def paper_numbers(text):
@@ -76,15 +75,16 @@ def paper_numbers(text):
     return text
 
 
-ROW_QUERIES = ["W11", "W12", "W13", "W14", "W15", "W16", "W17", "W18", "W19", "W20"]
-GRAPH_QUERIES = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "W10"]
+ROW_QUERIES = ["W12", "W13", "W14", "W15", "W16", "W17", "W18", "W19", "W20", "W21"]
+# W4 (2026-12-29): the semantic scoring of whole routes, which only \sys{} expresses natively.
+GRAPH_QUERIES = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "W10", "W11"]
 # Images as model input (feature 14; into Table 3). M2 ran with the engine of
-# the merged branch llm-build-graph (W21 and W22 again after the join fixes, 2026-11-16), M1 with
-# the main tree at ddb676dba8 (lane G8, 2026-11-16); the records carry an engine field. W21 and W22
+# the merged branch llm-build-graph (W22 and W23 again after the join fixes, 2026-11-16), M1 with
+# the main tree at ddb676dba8 (lane G8, 2026-11-16); the records carry an engine field. W22 and W23
 # ran again on SemBench's sf500 instead of fashion500: Tentō and LOTUS on both
 # models with the main tree (Tentō: ddb676dba8 and the uncommitted changes of 2026-11-17/18).
-# W25 (a graph built from images) is not in the paper since 2026-12-06; its records stay in tento_images/.
-IMAGE_QUERIES = ["W21", "W22"]
+# W26 (a graph built from images) is not in the paper since 2026-12-06; its records stay in tento_images/.
+IMAGE_QUERIES = ["W22", "W23"]
 
 # What each system cannot express (Table 1 and the appendix), and what it expresses only with a
 # plain text completion whose answer the client parses (no native operator; marked in the table).
@@ -92,35 +92,39 @@ IMAGE_QUERIES = ["W21", "W22"]
 RECURSIVE_CTE = {"W1", "W2"}
 # Images (checked 2026-11-15 in the installed versions and the docs): LOTUS (ImageArray), FlockMTL
 # (context_columns of type 'image', since v0.4.0) and BigQuery (ObjectRef) pass images to the
-# model, so W21 and W22 are expressible there (LOTUS runs them since 2026-11-16, as SemBench's
+# model, so W22 and W23 are expressible there (LOTUS runs them since 2026-11-16, as SemBench's
 # LOTUS code for ecomm Q8/Q9; FlockMTL and BigQuery not run); iPDB, Neo4j (completion takes text;
-# only an image embedding) and Memgraph (llm.complete takes text) send text only. W25 builds a
+# only an image embedding) and Memgraph (llm.complete takes text) send text only. W26 builds a
 # graph from images, which needs both.
 IMAGES_TEXT_ONLY = set(IMAGE_QUERIES)
 UNSUPPORTED = {
-    "lotus": {"W17"} | set(GRAPH_QUERIES),
-    "flock": {"W17"} | (set(GRAPH_QUERIES) - RECURSIVE_CTE),
+    "lotus": {"W18"} | set(GRAPH_QUERIES),
+    "flock": {"W18"} | (set(GRAPH_QUERIES) - RECURSIVE_CTE),
     "ipdb": (set(GRAPH_QUERIES) - RECURSIVE_CTE) | IMAGES_TEXT_ONLY,
-    "neo4j": {"W16", "W17", "W3", "W5", "W6", "W7", "W10", "W8", "W9"} | IMAGES_TEXT_ONLY,
-    "memgraph": {"W23", "W14", "W16", "W17", "W3", "W5", "W6", "W7", "W10", "W8", "W9"}
+    "neo4j": {"W17", "W18", "W3", "W4", "W6", "W7", "W8", "W11", "W9", "W10"} | IMAGES_TEXT_ONLY,
+    # W16 (2026-12-29): Memgraph's llm.complete() is a text completion, not a scoring function,
+    # so its W16 is not shown either (it was a timeout with both models; the records stay).
+    "memgraph": {"W24", "W15", "W16", "W17", "W18", "W3", "W4", "W6", "W7", "W8", "W11", "W9",
+                 "W10"}
                 | IMAGES_TEXT_ONLY,
     "tento": set(),
-    "bigquery": {"W17"} | (set(GRAPH_QUERIES) - RECURSIVE_CTE),
+    "bigquery": {"W18"} | (set(GRAPH_QUERIES) - RECURSIVE_CTE),
 }
-# Memgraph's W23 and W14 and Neo4j's and Memgraph's W16 are not expressible (as in
+# Memgraph's W24 and W15 and Neo4j's and Memgraph's W17 are not expressible (as in
 # Table 2: Memgraph has no typed outputs and no semantic aggregation, neither system a semantic
 # score). They were run as plain text completions that the client parsed (marked with a double
 # dagger until then); those records stay in baselines/ but are no longer shown.
-# W25 is not scored in the table: its lexical precision and recall against Visual
+# W26 is not scored in the table: its lexical precision and recall against Visual
 # Genome's objects and relationships are in Section 6.3, from
 # tento_images/score_w24.py on the three runs of the table.
-# W7: not scored, since its query does not return the members and the summary
-# is free text; W3 and W5 have scorers since that day (w3_truth, w5_truth).
-# W7 is scored since 2026-12-22: its result names the community's members (w7_score).
-NOT_SCORED = {"W8", "W10", "W14"}
+# W8: not scored, since its query does not return the members and the summary
+# is free text; W3 and W6 have scorers since that day (w3_truth, w6_truth).
+# W8 is scored since 2026-12-22: its result names the community's members (w8_score).
+# W4: its scores are a subjective judgment, and the data has no reference ranking.
+NOT_SCORED = {"W4", "W9", "W11", "W15"}
 PENDING = set()
-BIGQUERY_QUERIES = [q for q in ["W1", "W2", "W11", "W12", "W13", "W23", "W14", "W15", "W16", "W24",
-                                "W18", "W19", "W20"] if q not in NOT_IN_PAPER]
+BIGQUERY_QUERIES = [q for q in ["W1", "W2", "W12", "W13", "W14", "W24", "W15", "W16", "W17", "W25",
+                                "W19", "W20", "W21"] if q not in NOT_IN_PAPER]
 # SemBench's Movie scenario (sembench_movie.py): Gemini 3.8 Flash only; the
 # baselines run SM5-SM7 once (run_baselines.ONCE), Tentō three times. FlockMTL since 2026-11-17;
 # it sends them straight to OpenRouter (run_baselines.FLOCK_DIRECT).
@@ -206,7 +210,7 @@ def genre_ok(answer, mid):
 
 
 def genre_of(row):
-    """The genre of a W23 row: a column, or a field of a JSON answer (FlockMTL, Memgraph)."""
+    """The genre of a W24 row: a column, or a field of a JSON answer (FlockMTL, Memgraph)."""
     if len(row) >= 3:
         return row[1]
     m = re.search(r"\{.*\}", str(row[1] or ""), re.S)
@@ -225,8 +229,8 @@ def f1(got, truth):
     return 2 * p * r / (p + r)
 
 
-def w18_truth():
-    """The (title, role) tuples of W18, with their numbers: the credits of the first 50 movies by
+def w19_truth():
+    """The (title, role) tuples of W19, with their numbers: the credits of the first 50 movies by
     id whose role is a job behind the camera, which is every role of the data but 'actress';
     a credit without a role is not among them."""
     first = sorted(MOVIES)[:50]
@@ -266,24 +270,24 @@ def w3_truth():
                                   if b in europe and b != "JFK"}
 
 
-def w5_truth():
-    """(post, comment, subject changes) of W5's reply paths, from export/ldbc_w5_truth.csv,
-    written by export_w5_truth.py (the rule of the G3 evaluation: a reply keeps the subject when
+def w6_truth():
+    """(post, comment, subject changes) of W6's reply paths, from export/ldbc_w6_truth.csv,
+    written by export_w6_truth.py (the rule of the G3 evaluation: a reply keeps the subject when
     one of the two messages contains the other's first clause, "About X")."""
-    return {(int(r["post"]), int(r["comment"]), r["state"]) for r in rows_of("ldbc_w5_truth.csv")}
+    return {(int(r["post"]), int(r["comment"]), r["state"]) for r in rows_of("ldbc_w6_truth.csv")}
 
 
-def w6_score(rows):
-    """W6 since 2026-12-21: the three friends with the most friendships among the others,
+def w7_score(rows):
+    """W7 since 2026-12-21: the three friends with the most friendships among the others,
     scored as in the subgraph-size experiment (scalability_report.central_score: the share of the
-    named friends that are right, of those that can be right). Until then W6 asked whether a
+    named friends that are right, of those that can be right). Until then W7 asked whether a
     friend knows none of the other friends and was scored by accuracy."""
     import scalability_report
     return scalability_report.central_score(rows, *scalability_report.friends_truth())
 
 
-def w7_score(rows):
-    """W7 since 2026-12-22: per community, the share of the three
+def w8_score(rows):
+    """W8 since 2026-12-22: per community, the share of the three
     central members the LLM names that are right, of those that can be right; a member is right
     if they have at least as many friendships inside the community as the member with the third
     most (and at least one). The mean over the communities; the summary is free text and is not
@@ -311,9 +315,9 @@ def w7_score(rows):
     return total / scored if scored else None
 
 
-def w9_truth():
+def w10_truth():
     """Per company: the country, and each employee's number of friends among the employees.
-    export/ldbc_w9_truth.csv was written from ldbc.lbdb (2026-11-13) by
+    export/ldbc_w10_truth.csv was written from ldbc.lbdb (2026-11-13) by
         MATCH (o:Organisation)<-[:workAt]-(m:Person) WITH o, collect(DISTINCT m) AS ms,
           count(DISTINCT m) AS n WHERE n >= 20 AND n <= 40
         MATCH (o)-[:Organisation_isLocatedIn]->(c:Place) UNWIND ms AS m
@@ -321,17 +325,17 @@ def w9_truth():
         RETURN o.name AS company, c.name AS country, m.firstName + ' ' + m.lastName AS name,
           count(e) AS deg;"""
     degrees, country = {}, {}
-    for r in rows_of("ldbc_w9_truth.csv"):
+    for r in rows_of("ldbc_w10_truth.csv"):
         degrees.setdefault(r["company"], {})[r["name"]] = int(r["deg"])
         country[r["company"]] = r["country"]
     return degrees, country
 
 
-def w9_score(rows):
+def w10_score(rows):
     """Per group, the share of right answers among the country and the three central members (a
     member is right if it has friends in the group and as many as the third most connected);
     averaged over all groups, a missing group counting 0."""
-    degrees, country = w9_truth()
+    degrees, country = w10_truth()
     total = 0.0
     for company, _, answer in rows:
         if company not in degrees or not isinstance(answer, dict):
@@ -352,7 +356,7 @@ def reference(part):
 
 
 def year_of(row):
-    """The year of a W23 row: a column, or a field of a JSON answer (FlockMTL, Memgraph)."""
+    """The year of a W24 row: a column, or a field of a JSON answer (FlockMTL, Memgraph)."""
     value = row[2] if len(row) >= 3 else None
     if len(row) == 2:
         m = re.search(r"\{.*\}", str(row[1] or ""), re.S)
@@ -371,12 +375,12 @@ SIMPLE_COLOURS = ["Black", "Blue", "Red", "White", "Orange", "Green"]
 
 
 def fashion_truth(q):
-    """The answer pairs of W21 and W22 on SemBench's ecomm sample sf500 (fashion500 until
-    2026-11-18), as in tento_images/score_w22_w23.py: W21, each description of 2,000 characters or
-    more with its own product's image; W22, the ordered pairs of the 28 products of the query's
+    """The answer pairs of W22 and W23 on SemBench's ecomm sample sf500 (fashion500 until
+    2026-11-18), as in tento_images/score_w22_w23.py: W22, each description of 2,000 characters or
+    more with its own product's image; W23, the ordered pairs of the 28 products of the query's
     filter with the same article type and base colour."""
     products = json.load(open(FASHION))
-    if q == "W21":
+    if q == "W22":
         return {(p["id"], p["id"]) for p in products if len(p["description"]) >= 2000}
     sel = [p for p in products if p["base_colour"] in SIMPLE_COLOURS and not p["colour1"]
            and not p["colour2"] and p["price"] < 800]
@@ -386,7 +390,7 @@ def fashion_truth(q):
 
 def sembench_quality(q, rows):
     """SemBench's metric (sembench_movie.quality), its relative errors turned into 1 minus the
-    error (at least 0), so that higher is better throughout, as for W13."""
+    error (at least 0), so that higher is better throughout, as for W14."""
     import sembench_movie
     if rows is None:
         return None
@@ -394,11 +398,11 @@ def sembench_quality(q, rows):
     return max(0.0, 1.0 - v) if sembench_movie.METRIC[q] == "relative error" else v
 
 
-def w25_object_recall(record):
-    """W25 in the ablation table: the share of the objects that Visual Genome annotates in the 100
+def w26_object_recall(record):
+    """W26 in the ablation table: the share of the objects that Visual Genome annotates in the 100
     images that the scene graph of a run names. Matched by word, as the object recall of Section
     6.3 (~/lbug_data/paper_eval/tento_images/score_w24.py, whose object part this repeats). The
-    systems table leaves W25 unscored (NOT_SCORED)."""
+    systems table leaves W26 unscored (NOT_SCORED)."""
     def singular(w):
         if len(w) > 4 and w.endswith("ies"):
             return w[:-3] + "y"
@@ -449,14 +453,14 @@ def quality(q, rows):
         return sembench_ecomm.quality(q, rows)
     if q in NOT_SCORED or q in PENDING or rows is None:
         return None
-    if q in ("W21", "W22"):
+    if q in ("W22", "W23"):
         return f1({tuple(row) for row in rows}, fashion_truth(q))
-    if q == "W7":
-        return w7_score(rows)
-    if q == "W9":
-        return w9_score(rows)
-    if q == "W19":  # share of the returned posts that mention an athlete
-        ref = reference("W19")
+    if q == "W8":
+        return w8_score(rows)
+    if q == "W10":
+        return w10_score(rows)
+    if q == "W20":  # share of the returned posts that mention an athlete
+        ref = reference("W20")
         judged = {r[0]: bool(r[1]) for r in ref or []}
         ids = [row[0] for row in rows]
         if not ids or any(i not in judged for i in ids):
@@ -472,22 +476,22 @@ def quality(q, rows):
             ends = ast.literal_eval(ends)
         return f1(set(ends), set(ref[0][2]))
     neg = negative_truth()
-    if q == "W11":
+    if q == "W12":
         scored = [(rid, v) for rid, v in rows if REVIEWS.get(rid, {}).get("text")]
         return sum(truthy(v) == (rid in neg) for rid, v in scored) / len(scored)
-    if q in ("W12", "W23"):
-        scored = [(row[0], row[1] if q == "W12" else genre_of(row)) for row in rows
+    if q in ("W13", "W24"):
+        scored = [(row[0], row[1] if q == "W13" else genre_of(row)) for row in rows
                   if MOVIES[row[0]]["genre_gt"]]
         genre = sum(genre_ok(g, mid) for mid, g in scored) / len(scored)
-        if q == "W12":
+        if q == "W13":
             return genre
-        # W23: the mean of the genre accuracy and the share of years equal to the reference's
-        years = {r[0]: r[1] for r in reference("W23_year") or []}
+        # W24: the mean of the genre accuracy and the share of years equal to the reference's
+        years = {r[0]: r[1] for r in reference("W24_year") or []}
         if not years:
             return None
         got = {row[0]: year_of(row) for row in rows}
         return (genre + sum(got.get(m) == y for m, y in years.items()) / len(years)) / 2
-    if q == "W13":  # 1 - relative error of the per-film counts
+    if q == "W14":  # 1 - relative error of the per-film counts
         truth = {}
         for rid in neg:
             mid = int(REVIEWS[rid]["movie_id"])
@@ -495,9 +499,9 @@ def quality(q, rows):
                 truth[MOVIES[mid]["title"]] = truth.get(MOVIES[mid]["title"], 0) + 1
         got = {t: c for t, c in rows}
         return 1 - sum(abs(got.get(t, 0) - c) for t, c in truth.items()) / sum(truth.values())
-    if q == "W15":  # precision of the five returned reviews
+    if q == "W16":  # precision of the five returned reviews
         return sum(row[0] in neg for row in rows[:5]) / 5
-    if q == "W16":  # pairs of films in the order of their share of positive reviews
+    if q == "W17":  # pairs of films in the order of their share of positive reviews
         share = {}
         for rid, r in REVIEWS.items():
             mid = int(r["movie_id"])
@@ -510,16 +514,16 @@ def quality(q, rows):
         pairs = [(a, b) for i, a in enumerate(titles) for b in titles[i + 1:]]
         return sum((got.get(a, 0) - got.get(b, 0)) * (truth[a] - truth[b]) > 0
                    for a, b in pairs) / len(pairs)
-    if q == "W17":
+    if q == "W18":
         return f1({str(r[0]).strip().upper().replace(" ", "") for r in rows}, RATINGS)
-    if q == "W20":
+    if q == "W21":
         return f1({(c, norm_country(n)) for c, n in rows},
                   {(c, norm_country(GT_COUNTRY[c])) for c in TWELVE})
-    if q == "W24":
+    if q == "W25":
         truth = {rid for rid in neg if REVIEWS[rid]["critic"] == "James Berardinelli"}
         return f1({row[0] for row in rows}, truth)
-    if q == "W18":  # F1 over the returned (title, role) tuples, as a multiset
-        truth = w18_truth()
+    if q == "W19":  # F1 over the returned (title, role) tuples, as a multiset
+        truth = w19_truth()
         got = collections.Counter((row[0], row[1]) for row in rows)
         hit = sum((got & truth).values())
         if not hit:
@@ -530,11 +534,11 @@ def quality(q, rows):
         return f1({row[0] for row in rows}, w2_truth())
     if q == "W3":  # F1 of the routes, as the stops after JFK
         return f1({tuple(row[0][1:]) for row in rows}, w3_truth())
-    if q == "W5":  # F1 of (post, comment, number of subject changes)
-        return f1({(int(p), int(c), str(s).strip()) for p, c, s in rows}, w5_truth())
-    if q == "W6":
-        return w6_score(rows)
-    if q == "W4":
+    if q == "W6":  # F1 of (post, comment, number of subject changes)
+        return f1({(int(p), int(c), str(s).strip()) for p, c, s in rows}, w6_truth())
+    if q == "W7":
+        return w7_score(rows)
+    if q == "W5":
         codes = [c for c in GT_COUNTRY if c < "ATZ"]
         got = {c: n for c, n in rows}
         return sum(norm_country(got.get(c)) == norm_country(GT_COUNTRY[c]) for c in codes) / len(codes)
@@ -547,7 +551,7 @@ def quality(q, rows):
 # its runs with these settings (the caption says so). batch_test and effort_test: Gemini,
 # batch_latency.py at batch 16, threads 16, default effort; tento_batch_check: Haiku, the default
 # configuration of the rows-per-request check.
-# Tentō reran W1-W25 three times on engine adeeb8ceba, and every table shows the
+# Tentō reran W1-W26 three times on engine adeeb8ceba, and every table shows the
 # median of these runs, as for the other systems; the side-check runs no longer count (the earlier
 # runs are in tento.bak-20261119-before-adeeb8ceba/).
 EXTRA_TENTO = {}
@@ -560,7 +564,7 @@ BIGQUERY_GRAPH_SEMBENCH = ["SM1", "SM2", "SM3", "SM4", "SM5", "SM6", "SM7", "SM8
 
 
 def bigquery_dir(q):
-    """BigQuery's runs: W1, W2, W11-W20, W23 and W24 as graph queries (GQL, run_bigquery_graph.py, from 2026-12-13);
+    """BigQuery's runs: W1, W2, W12-W21, W24 and W25 as graph queries (GQL, run_bigquery_graph.py, from 2026-12-13);
     SemBench's queries as graph queries where they ran so (BIGQUERY_GRAPH_SEMBENCH), else in SQL."""
     return ("bigquery_graph" if q in BIGQUERY_QUERIES or q in BIGQUERY_GRAPH_SEMBENCH
             else "bigquery")
@@ -585,7 +589,7 @@ def span(names):
 # of Tentō on SemBench Movie with M1, and all of Tentō's low-thinking cells of Table 7. move_old.py
 # put those records into the folders *.bak-20261221-before-proxy-rerun. Table 8 (SemBench at low
 # thinking) and Table 9 (config_runs) read the rerun's records. (In the rerun, two of the three
-# low-thinking runs of the airport-country join, W20, paired an airport with its country's
+# low-thinking runs of the airport-country join, W21, paired an airport with its country's
 # overseas territories as well: F1 1.000, 0.429, 0.453.)
 LOW_BEFORE_RERUN = set(BIGQUERY_QUERIES)
 SEMBENCH_BEFORE_RERUN = set(SEMBENCH_QUERIES)
@@ -674,25 +678,25 @@ FAILURE_REASONS = [
 # The cause on Haiku says that FlockMTL declares every image as PNG and that
 # Anthropic's API rejects it (a request captured that day: "data:image/png;base64,/9j/...", JPEG
 # bytes under a PNG label).
-FAILURE_CAUSE = {("flock", "W21", "h55"): ("it declares every image as PNG in its request to "
+FAILURE_CAUSE = {("flock", "W22", "h55"): ("it declares every image as PNG in its request to "
                                            "the LLM, although the images are JPEG, and "
                                            "Anthropic's API rejects the request"),
-                 ("flock", "W22", "h55"): ("it declares every image as PNG in its request to "
+                 ("flock", "W23", "h55"): ("it declares every image as PNG in its request to "
                                            "the LLM, although the images are JPEG, and "
                                            "Anthropic's API rejects the request"),
-                 # 2026-11-17: FlockMTL sends every request of a batch at once (W21's first: 125
-                 # requests, 236 MB; W22's: 228, about 1 GB). Replaying W21's first batch with curl
+                 # 2026-11-17: FlockMTL sends every request of a batch at once (W22's first: 125
+                 # requests, 236 MB; W23's: 228, about 1 GB). Replaying W22's first batch with curl
                  # (HTTP/2, google/gemini-2.5-flash-lite) three times, 3, 1 and 0 of the 125
                  # uploads ended with a TLS alert (bad record mac). FlockMTL does not read curl's
                  # result: a request without a reply shows as an empty response with the last
                  # status seen, 100 (Continue, the answer to Expect: 100-continue).
-                 ("flock", "W21", "g38"): "it uploads all requests of a batch at once, 125 "
-                                          "requests with 236\\,MB of images in W21's first, and "
+                 ("flock", "W22", "g38"): "it uploads all requests of a batch at once, 125 "
+                                          "requests with 236\\,MB of images in W22's first, and "
                                           "does not retry when a few of these uploads end with a "
                                           "TLS error, as 0 to 3 of the 125 did in each of three "
                                           "replays of that batch",
-                 ("flock", "W22", "g38"): "it uploads all requests of a batch at once, 125 "
-                                          "requests with 236\\,MB of images in W21's first, and "
+                 ("flock", "W23", "g38"): "it uploads all requests of a batch at once, 125 "
+                                          "requests with 236\\,MB of images in W22's first, and "
                                           "does not retry when a few of these uploads end with a "
                                           "TLS error, as 0 to 3 of the 125 did in each of three "
                                           "replays of that batch"}
@@ -716,21 +720,21 @@ FAILED = []
 # FlockMTL's SE7 with M1 and W2 with M2 finished in one of three).
 PARTIAL = {}
 # Cells shown as runtime failures without a run on that model: the query
-# failed in every run on the other model (FlockMTL's W1, and its W15 after two
+# failed in every run on the other model (FlockMTL's W1, and its W16 after two
 # more runs on Haiku failed as well, since it does not retry). The note says that they were not run.
-# 2026-12-21: FlockMTL's W1, W2 and W15 run through the usage proxy now and finish on Haiku, so they
+# 2026-12-21: FlockMTL's W1, W2 and W16 run through the usage proxy now and finish on Haiku, so they
 # run on Gemini as well and the two cells of this list are gone.
 FAILED_UNRUN = {}
 
 
 # Cells that show the better of two runs instead of a median of three: FlockMTL's
-# W1 and W15 with M1 take about 100 minutes a run through the proxy.
+# W1 and W16 with M1 take about 100 minutes a run through the proxy.
 # The better run: the highest quality, then the lowest cost, then the shortest time.
 # W1 finished once in four attempts; the others ended with "Empty streaming response ... HTTP 0"
 # on a request that never reached the proxy's log, so the cell shows that one run and is not a
 # runtime failure of FlockMTL. The value is the
 # number of finished runs the cell needs.
-BEST_OF_TWO = {("flock", "W1", "g38"): 1, ("flock", "W15", "g38"): 2}
+BEST_OF_TWO = {("flock", "W1", "g38"): 1, ("flock", "W16", "g38"): 2}
 
 
 def cell(system, q, model, tento_best=True):
@@ -818,13 +822,13 @@ def row_cells(q, entries, bar_after_last=False, tento_best=True):
                   and all(kind in ("unsupported", "skipped", "timeout", "failed")
                           for kind in others))
     # 2026-11-15: the best values are compared as printed, so every cell that shows the best cost,
-    # quality or time is marked. Before, the unrounded values decided: in W14, Tentō's 1 call at
+    # quality or time is marked. Before, the unrounded values decided: in W15, Tentō's 1 call at
     # $0.003 was not marked next to Neo4j's 3 calls at $0.003 (unrounded $0.00002 lower).
     best = {}
     if len(ok) >= 2:
         best["cost"] = fmt_cost(min(m["cost"] for m in ok.values()))
         # Of the cells that print the best cost, only those with the fewest
-        # calls are marked (W19 and W14 with M2: Tentō's 4 calls and 1 call next to Neo4j's and
+        # calls are marked (W20 and W15 with M2: Tentō's 4 calls and 1 call next to Neo4j's and
         # Memgraph's 65, 54 and 3 at the same printed cost).
         best["calls"] = min(m["calls"] for m in ok.values()
                             if fmt_cost(m["cost"]) == best["cost"])
@@ -897,11 +901,11 @@ def summarize(label, raw):
 
 # Queries scored against the reference model's answers, not a ground truth of the data: marked
 # after the query's name, with a note under each table.
-NEAR_TRUTH = {"W1", "W23", "W19"}
+NEAR_TRUTH = {"W1", "W24", "W20"}
 NEAR_TRUTH_TEXT = (r"$^{*}$\,Quality against a near-ground truth from Claude Opus~5.5, asked one "
                    r"tuple per request"
-                   + ("." if "W23" in NOT_IN_PAPER else
-                      r" (W23: the release years; its genres come from the data)."))
+                   + ("." if "W24" in NOT_IN_PAPER else
+                      r" (W24: the release years; its genres come from the data)."))
 NEAR_TRUTH_NOTE = rf"\par\smallskip{{\raggedright\footnotesize {NEAR_TRUTH_TEXT}\par}}"
 # Notes under the main table: the near-ground truth, Neo4j's configuration, iPDB on Haiku.
 SYSTEMS_NOTE = (rf"\par\smallskip{{\raggedright\footnotesize {NEAR_TRUTH_TEXT}\\"
@@ -911,14 +915,14 @@ SYSTEMS_NOTE = (rf"\par\smallskip{{\raggedright\footnotesize {NEAR_TRUTH_TEXT}\\
                 r"$^{\S}$\,Skipped: Haiku~5.5 does not accept iPDB's request format (Anthropic's "
                 r"API rejects a field of the JSON schema of iPDB's batched requests).\\"
                 # See run_baselines.FLOCK_DIRECT and ipdb_run.
-                r"FlockMTL's calls on W1, W2, W15, W21 and W22 are its own count "
+                r"FlockMTL's calls on W1, W2, W16, W22 and W23 are its own count "
                 r"(\texttt{flock\_get\_metrics}): it sent these queries straight to OpenRouter, "
                 r"since the proxy that counts the calls of the other runs lost part of the some "
                 r"500 connections that FlockMTL opens at once for a vector of 2,048 tuples. iPDB runs with its HTTP timeout set to the two-hour cap; with the default "
                 r"of 30\,s it sends a slow request again and fails after three retries.\\"
-                # W21, W22 and W25 in Table 3 (on M1 too since 2026-11-16); W21 and W22
+                # W22, W23 and W26 in Table 3 (on M1 too since 2026-11-16); W22 and W23
                 # on SemBench's sf500 instead of fashion500 since 2026-11-18.
-                r"The data of W21 and W22 are SemBench's ecomm sample of 500 products of the "
+                r"The data of W22 and W23 are SemBench's ecomm sample of 500 products of the "
                 r"Fashion Product Images dataset~\cite{aggarwal2019fashion} with an image each.\par}")
 
 
@@ -995,8 +999,8 @@ def bigquery_table():
         lines.append(f"{qlabel(q)} & " + " & ".join(cells) + r" \\")
         summarize(f"{q} g38 vs g38low", raw)
     # The note says why queries ran once. W1 and W2 have three runs since
-    # 2026-12-16; W13 and W15 reach the two-hour cap, and so does the new W18 (2026-12-20).
-    once = (r"W13, W15 and W18 ran once on BigQuery, because one run of them takes too long.")
+    # 2026-12-16; W14 and W16 reach the two-hour cap, and so does the new W19 (2026-12-20).
+    once = (r"W14, W16 and W19 ran once on BigQuery, because one run of them takes too long.")
     note = (rf"\par\smallskip{{\raggedright\footnotesize {NEAR_TRUTH_TEXT}\\{once}\\"
             rf"{rate_limit_note()}\par}}")
     lines += [r"\bottomrule", r"\end{tabular}}", note, r"\end{table}"]
@@ -1169,36 +1173,36 @@ def sembench_ecomm_table():
 # order of Section 5. SWITCHED: a setting switches the optimization off on a query of the
 # workload; W2's semantic_path_pruning run is left out, since that query asked the model the same
 # 2,393 inputs with and without it. The table of development stages in Section 5
-# is gone, so this table also shows batching across vectors (W24), placement (W19), shared answers
-# (W1), join decomposition on images (W22) and the images of a request (W25); the kNN candidates
-# of W21 are not run. The same day, two rows without a rerun of the
+# is gone, so this table also shows batching across vectors (W25), placement (W20), shared answers
+# (W1), join decomposition on images (W23) and the images of a request (W26); the kNN candidates
+# of W22 are not run. The same day, two rows without a rerun of the
 # off side, where "off" is the engine before the change:
 #   join decomposition within a pattern: SM7 on Haiku before and after the change (the test runs
 #     of 2026-11-16 in sembench_movie/test_h55 and test_h55_decomp3), and the final engine's runs
 #     on M1 as in the SemBench table.
 #   joins across patterns: SE11 ran out of memory in all three runs before the change (Gemini 3.8
 #     Flash); on is the final engine's runs as in the SemBench E-Commerce table.
-# The capped and shuffled slices of the early stop (W19: 29 requests before, 3 after, on Gemini 2.5
+# The capped and shuffled slices of the early stop (W20: 29 requests before, 3 after, on Gemini 2.5
 # Flash) had a row for an hour and lost it again: Section 5.5 tells that story in the text.
 SWITCHED = [
-    ("W4", "no_batching", "Batching (16 tuples a request)"),
-    # W11 takes the place of the query on one critic's reviews,
-    # which left the paper (NOT_IN_PAPER). The two rows on the athlete posts (W19) are back since
+    ("W5", "no_batching", "Batching (16 tuples a request)"),
+    # W12 takes the place of the query on one critic's reviews,
+    # which left the paper (NOT_IN_PAPER). The two rows on the athlete posts (W20) are back since
     # 2026-12-22 00:40 (no other query shows the placement, checked on Haiku).
     # Named as in Section 4 since 2026-12-22.
-    ("W11", "no_vector_batching", "Semantic buffer"),
-    ("W19", "pushdown", "Cost-based placement"),
-    ("W19", "no_limit_stop", r"Stop at \code{LIMIT}"),
-    ("W15", "no_limit_stop", r"Stop under \code{ORDER BY} \ldots{} \code{LIMIT}"),
+    ("W12", "no_vector_batching", "Semantic buffer"),
+    ("W20", "pushdown", "Cost-based placement"),
+    ("W20", "no_limit_stop", r"Stop at \code{LIMIT}"),
+    ("W16", "no_limit_stop", r"Stop under \code{ORDER BY} \ldots{} \code{LIMIT}"),
     # W3 and SM7 are used for these two rows because W1 showed little of either (its
     # start predicate asks about every airport in both configurations); the names follow Section 4.
     ("SM7", "no_share_cache", "Sharing answers"),
     ("W3", "no_path_pruning", "Lazy filter"),
     ("W3", "no_path_rewrite", "Path decomposition"),
-    ("W20", "no_join_rewrite", "Join decomposition"),
+    ("W21", "no_join_rewrite", "Join decomposition"),
 ]
 assert not {row[0] for row in SWITCHED} & NOT_IN_PAPER
-# The rows on images are no longer in this table, W22 without the
+# The rows on images are no longer in this table, W23 without the
 # decomposition (config no_decomposition) and SE11 ("Semantic joins across patterns": out of
 # memory in every run on the engine before the change). Appendix D tells both in its text.
 
@@ -1216,7 +1220,7 @@ def record_runs(paths, q, model):
         out.append({"seconds": float(d["seconds"]), "calls": u.get("calls"),
                     "cost": (u.get("prompt_tokens") or 0) * pin
                     + (u.get("completion_tokens") or 0) * pout,
-                    "quality": (w25_object_recall(d) if q == "W25" and "results" in d
+                    "quality": (w26_object_recall(d) if q == "W26" and "results" in d
                                 else quality(q, rows))})
     return out
 
@@ -1279,17 +1283,17 @@ def ablation_table():
             cells = [ablation_cell(on), ablation_cell(off)]
             lines.append(f"{q if i == 0 else ''} & {label} & " + " & ".join(cells) + r" \\")
             print(f"{name} {q} {label}: on {cells[0]} | off {cells[1]}".replace("\\,", " "))
-    # W20 with M2: in the default runs of 2026-12-08 the model answered at plan time that the
+    # W21 with M2: in the default runs of 2026-12-08 the model answered at plan time that the
     # condition cannot be split (llm_rows 2,820 = every pair), so the join was not decomposed and
     # the table said so in a note. In the runs of 2026-12-21 it is decomposed in all three (247
     # rows), so the note is written only when every default run asked about every pair.
     whole = [(json.load(open(p)).get("engine_usage") or json.load(open(p)).get("usage") or {})
              .get("llm_rows") == 2820
-             for p in glob.glob(f"{E}/tento/W20-default-h55-run*.json")]
+             for p in glob.glob(f"{E}/tento/W21-default-h55-run*.json")]
     lines += [r"\bottomrule", r"\end{tabular}}"]
     if whole and all(whole):
         lines.append(r"\par\smallskip{\raggedright\footnotesize With M2, the LLM answered at plan "
-                     r"time that W20's condition cannot be split, in every run, so W20 asked about "
+                     r"time that W21's condition cannot be split, in every run, so W21 asked about "
                      r"all 2,820 pairs with the decomposition on as well.\par}")
     lines.append(r"\end{table}")
     with open(OUT_ABLATION, "w") as f:
@@ -1308,27 +1312,27 @@ def main():
 
 
 # ----------------------------------------------------------------------- Table 4 in three parts
-# The table of all systems is split into the queries on tuples (W11-W20), the
-# queries on the structure of the graph (W1-W10) and, for the appendix, the queries on images
-# (W21, W22). split_systems_tables(outdir) writes the three files; `first` names the part that
+# The table of all systems is split into the queries on tuples (W12-W21), the
+# queries on the structure of the graph (W1-W11) and, for the appendix, the queries on images
+# (W22, W23). split_systems_tables(outdir) writes the three files; `first` names the part that
 # appears first in the paper and so carries the full legend.
 SPLIT_PARTS = {
     "tuples": ("eval_tuples.tex", "tab:tuples", ROW_QUERIES,
-               "the queries W11--W20 of Appendix~\\ref{app:queries}, which use semantic operators "
+               "the queries W12--W21 of Appendix~\\ref{app:queries}, which use semantic operators "
                "on tuples",
-               "Quality: accuracy (W11, W12), 1 minus the relative error of the counts (W13), "
-               "precision of the returned tuples (W19, W15), mean of the genre accuracy and of the "
-               "share of right years (W23), share of film pairs in the right order (W16), F1 (W17, "
-               "W20, W24, W18); W14 is not scored (--). "),
+               "Quality: accuracy (W12, W13), 1 minus the relative error of the counts (W14), "
+               "precision of the returned tuples (W20, W16), mean of the genre accuracy and of the "
+               "share of right years (W24), share of film pairs in the right order (W17), F1 (W18, "
+               "W21, W25, W19); W15 is not scored (--). "),
     "graph": ("eval_graph.tex", "tab:graph", GRAPH_QUERIES,
-              "the queries W1--W10 of Appendix~\\ref{app:queries}, which use semantic operators "
+              "the queries W1--W11 of Appendix~\\ref{app:queries}, which use semantic operators "
               "on the structure of the graph",
-              "Quality: F1 (W2, W3, W5; W1 on the end airports), accuracy (W4), share of right names "
-              "(W6), share "
+              "Quality: F1 (W2, W3, W6; W1 on the end airports), accuracy (W5), share of right names "
+              "(W7), share "
               "of right answers among the country and the three central members of each group "
-              "(W9); W7, W10 and W8 are not scored (--). "),
+              "(W10); W8, W11 and W9 are not scored (--). "),
     "images": ("eval_images.tex", "tab:images", IMAGE_QUERIES,
-               "the queries W21 and W22 of Appendix~\\ref{app:queries}, which pass images to the "
+               "the queries W22 and W23 of Appendix~\\ref{app:queries}, which pass images to the "
                "LLM",
                "Quality: F1. "),
 }
@@ -1339,20 +1343,20 @@ FIRST_CAPTION = (r"LLM calls and cost, answer quality and latency of each system
                  r"\colorbox{nosupport}{\no} not expressible; \colorbox{failed}{\no} failed with "
                  r"a runtime error in every run or in most runs.")
 # The graph table and the tuples table carry the same short caption,
-# each with what its queries are; the tuples table adds that W14 is not scored.
+# each with what its queries are; the tuples table adds that W15 is not scored.
 SHORT_CAPTIONS = {
     "graph": FIRST_CAPTION.replace("{on}", " on queries with graph patterns"),
     "tuples": (FIRST_CAPTION.replace("{on}", " on queries on tuples only")
-               + " W14 is not scored (--) as it summarizes movie reviews and is difficult to "
+               + " W15 is not scored (--) as it summarizes movie reviews and is difficult to "
                "find precisions and recalls."),
 }
-# Without W1, W2 and W15 since 2026-12-21: they go through the proxy and are counted there.
-FLOCK_OWN_COUNT = ["W21", "W22"]
+# Without W1, W2 and W16 since 2026-12-21: they go through the proxy and are counted there.
+FLOCK_OWN_COUNT = ["W22", "W23"]
 
 
 # The type of each query, shown as the fill of its Query cell with a legend under the table, as
-# the operator types of the iPDB paper's Table 6 (W9 with the paths and subgraphs, W10 with W4
-# and W23 with the projections; no query numbers in the legend).
+# the operator types of the iPDB paper's Table 6 (W10 with the paths and subgraphs, W11 with W5
+# and W24 with the projections; no query numbers in the legend).
 # The fills are mid-tones, apart from the pale fills of the cells (best, nosupport,
 # failed, timeout, notrun, nolimit).
 TYPE_COLOURS = {"qtypea": "8DD3C7", "qtypeb": "FDAE6B", "qtypec": "B3DE69", "qtyped": "E78AC3",
@@ -1360,16 +1364,17 @@ TYPE_COLOURS = {"qtypea": "8DD3C7", "qtypeb": "FDAE6B", "qtypec": "B3DE69", "qty
 QUERY_TYPES = {
     "graph": [("qtypea", "Semantic predicates in recursive patterns", ["W1", "W2"]),
               ("qtypeb", "Paths and subgraphs as LLM inputs",
-               ["W3", "W6", "W7", "W8", "W9"]),
-              ("qtypec", "Stateful traversal", ["W5"]),
-              ("qtyped", "Updating properties", ["W4"]),
-              ("qtypee", "Graph generation", ["W10"])],  # apart from W4, tan as Table generation
-    "tuples": [("qtypea", "Semantic projection", ["W11", "W12", "W23"]),
-               ("qtypeb", "Semantic selection", ["W13", "W24", "W18", "W19"]),
-               ("qtypec", "Semantic aggregation", ["W14"]),
-               ("qtyped", "Semantic score", ["W15", "W16"]),
-               ("qtypee", "Table generation", ["W17"]),
-               ("qtypef", "Semantic join", ["W20"])],
+               ["W3", "W7", "W8", "W9", "W10"]),
+              ("qtypec", "Stateful traversal", ["W6"]),
+              ("qtyped", "Updating properties", ["W5"]),
+              ("qtypee", "Graph generation", ["W11"]),  # apart from W5, tan as Table generation
+              ("qtypef", "Semantic path scoring", ["W4"])],
+    "tuples": [("qtypea", "Semantic projection", ["W12", "W13", "W24"]),
+               ("qtypeb", "Semantic selection", ["W14", "W25", "W19", "W20"]),
+               ("qtypec", "Semantic aggregation", ["W15"]),
+               ("qtyped", "Semantic score", ["W16", "W17"]),
+               ("qtypee", "Table generation", ["W18"]),
+               ("qtypef", "Semantic join", ["W21"])],
 }
 QUERY_TYPES = {part: [(c, name, [q for q in qs if q not in NOT_IN_PAPER]) for c, name, qs in types]
                for part, types in QUERY_TYPES.items()}
@@ -1377,9 +1382,9 @@ QUERY_TYPES = {part: [(c, name, [q for q in qs if q not in NOT_IN_PAPER]) for c,
 
 # The rows of Tables 4 and 5 that start another dataset: a second rule
 # above them. Since the third renumbering of that day the numbers follow the datasets. Graph:
-# OpenFlights W1-W4, LDBC W5-W9, the empty database of W10. Tuples: SemanticMovies W11-W18, LDBC
-# W19, OpenFlights W20.
-DATASET_STARTS = {"W5", "W10", "W19", "W20"}
+# OpenFlights W1-W5, LDBC W6-W10, the empty database of W11. Tuples: SemanticMovies W12-W19, LDBC
+# W20, OpenFlights W21.
+DATASET_STARTS = {"W6", "W11", "W20", "W21"}
 
 
 def split_systems_tables(outdir, first="tuples", float_spec=None):
@@ -1425,8 +1430,8 @@ def split_systems_tables(outdir, first="tuples", float_spec=None):
         if NEAR_TRUTH & set(queries):
             notes.append(r"$^{*}$\,Quality against a near-ground truth from Claude Opus~5.5, "
                          r"asked one tuple per request"
-                         + (" (W23: the release years; its genres come from the data)."
-                            if "W23" in queries else "."))
+                         + (" (W24: the release years; its genres come from the data)."
+                            if "W24" in queries else "."))
         notes.append(r"$^{\dagger}$\,We changed the configuration of Neo4j's GenAI plugin so "
                      r"that it can call the LLMs through OpenRouter (its OpenAI provider's base "
                      r"URL, \texttt{genai.openai.baseurl}); its code is unchanged.")
@@ -1454,7 +1459,7 @@ def split_systems_tables(outdir, first="tuples", float_spec=None):
                             r"default of 30\,s it sends a slow request again and fails after "
                             r"three retries." if ipdb_runs else ""))
         if part == "images":
-            notes.append(r"The data of W21 and W22 are SemBench's ecomm sample of 500 products "
+            notes.append(r"The data of W22 and W23 are SemBench's ecomm sample of 500 products "
                          r"of the Fashion Product Images dataset~\cite{aggarwal2019fashion} with "
                          r"an image each.")
         lines.append(r"\par\smallskip{\raggedright\footnotesize " + r"\\".join(notes)

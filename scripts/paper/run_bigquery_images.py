@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the two image queries (W21 and W22) on BigQuery
+"""Runs the two image queries (W22 and W23) on BigQuery
 as graph queries.
 
 BigQuery's AI functions take an image as an ObjectRef value (OBJ.MAKE_REF('gs://...')); without a
@@ -9,15 +9,15 @@ private bucket of the project, and the products to three tables that mirror Tent
 (build_ecomm_lbdb.py): ecomm_product (Product, with the image), ecomm_product_text (ProductText)
 and ecomm_image (Image, with the image as file), under the property graph ecomm_graph.
 
-The queries are Tentō's (workload.py W21, W22) with AI.IF in place of llm(); like LOTUS and
-FlockMTL, BigQuery judges every pair (no vector candidates on W21). Records, budget watchdog and
+The queries are Tentō's (workload.py W22, W23) with AI.IF in place of llm(); like LOTUS and
+FlockMTL, BigQuery judges every pair (no vector candidates on W22). Records, budget watchdog and
 usage are run_bigquery_graph.py's: <out>/<query>-bigquery-g38-run<k>.json, --usage afterwards.
 
 Usage (with the baselines' Python, ~/lbug_data/paper_eval/venv):
     python scripts/paper/run_bigquery_images.py --setup
     python scripts/paper/run_bigquery_images.py --check          # compiles, counts the pairs: no LLM
     python scripts/paper/run_bigquery_images.py --smoke          # two LLM calls
-    python scripts/paper/run_bigquery_images.py --plan W22:1 W21:1 --allow 4 11
+    python scripts/paper/run_bigquery_images.py --plan W23:1 W22:1 --allow 4 11
     python scripts/paper/run_bigquery_images.py --usage
 """
 import argparse
@@ -40,11 +40,11 @@ ECOMM = f"`{rb.DATASET}.ecomm_graph`"
 COLOURS = ", ".join(rb.q(c) for c in SIMPLE_COLOURS)
 
 QUERIES = {
-    "W21": f"SELECT * FROM GRAPH_TABLE({ECOMM} MATCH (d:ProductText), (i:Image) "
+    "W22": f"SELECT * FROM GRAPH_TABLE({ECOMM} MATCH (d:ProductText), (i:Image) "
            f"WHERE LENGTH(d.description) >= 2000 AND "
            f"{rb.ask(FITS, 'i.file', 'd.title', 'd.description')} "
            "RETURN d.id AS d_id, i.id AS i_id)",
-    "W22": f"SELECT * FROM GRAPH_TABLE({ECOMM} MATCH (a:Product), (b:Product) "
+    "W23": f"SELECT * FROM GRAPH_TABLE({ECOMM} MATCH (a:Product), (b:Product) "
            "WHERE a.id <> b.id AND a.price < 800 AND b.price < 800 "
            f"AND a.base_colour IN ({COLOURS}) AND b.base_colour IN ({COLOURS}) "
            "AND a.colour1 = '' AND a.colour2 = '' AND b.colour1 = '' AND b.colour2 = '' "
@@ -53,9 +53,9 @@ QUERIES = {
 }
 # The same patterns without the LLM: how many pairs each query judges.
 PAIRS = {
-    "W21": f"SELECT COUNT(*) FROM GRAPH_TABLE({ECOMM} MATCH (d:ProductText), (i:Image) "
+    "W22": f"SELECT COUNT(*) FROM GRAPH_TABLE({ECOMM} MATCH (d:ProductText), (i:Image) "
            "WHERE LENGTH(d.description) >= 2000 RETURN d.id AS d_id, i.id AS i_id)",
-    "W22": f"SELECT COUNT(*) FROM GRAPH_TABLE({ECOMM} MATCH (a:Product), (b:Product) "
+    "W23": f"SELECT COUNT(*) FROM GRAPH_TABLE({ECOMM} MATCH (a:Product), (b:Product) "
            "WHERE a.id <> b.id AND a.price < 800 AND b.price < 800 "
            f"AND a.base_colour IN ({COLOURS}) AND b.base_colour IN ({COLOURS}) "
            "AND a.colour1 = '' AND a.colour2 = '' AND b.colour1 = '' AND b.colour2 = '' "
@@ -68,7 +68,7 @@ PAIRS = {
 # predicates and the same prompts, with AI.IF where Tentō has llm() with a BOOLEAN output,
 # AI.GENERATE with an output schema where it extracts values, and AI.SCORE for llm_score(). The
 # prompt of each call is taken from Tentō's query (se_prompt). Like LOTUS and FlockMTL, BigQuery
-# gets no vector candidates on SE8 and SE14. SE9 is the query of W22.
+# gets no vector candidates on SE8 and SE14. SE9 is the query of W23.
 _INPUT = re.compile(r"\{\{(\w+)\.(\w+)(?:, IMAGE)?\}\}")
 _TYPED = re.compile(r"\s*\{\w+ (?:BOOLEAN|STRING|INT64|DOUBLE)\}")
 _NAMED = re.compile(r"\{(\w+) STRING\}")
@@ -170,7 +170,7 @@ def _call(name, kind, k):
 
 SE_QUERIES = {name: form.format(*[_call(name, kind, k) for kind, k in calls])
               for name, (form, calls) in SE_FORMS.items()}
-SE_QUERIES["SE9"] = QUERIES["W22"]
+SE_QUERIES["SE9"] = QUERIES["W23"]
 SE_ORDER = [f"SE{i}" for i in range(1, 15)]
 # Without the LLM: the rows that reach the calls if only the traditional predicates are applied
 # first (SE10 and SE11 would be 113^3 and 500^3 * 89 combinations; their inputs are counted per
@@ -179,7 +179,7 @@ _NO_LLM = {"if": "TRUE", "category": "'x'", "info": "STRUCT('x' AS brand, 'x' AS
            "score": "1.0"}
 SE_INPUTS = {name: "SELECT COUNT(*) FROM (" + form.format(*[_NO_LLM[kind] for kind, _ in calls]) + ")"
              for name, (form, calls) in SE_FORMS.items() if name not in ("SE10", "SE11", "SE14")}
-SE_INPUTS["SE9"] = PAIRS["W22"]
+SE_INPUTS["SE9"] = PAIRS["W23"]
 SE_INPUTS["SE14"] = ("SELECT COUNT(*) FROM " + _graph(
     "MATCH (d:ProductText), (i:Image) WHERE d.price < 130 RETURN d.id AS d_id, i.id AS i_id"))
 SE_INPUTS["SE10"] = ("SELECT COUNT(*) FROM " + _graph(

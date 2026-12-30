@@ -56,28 +56,28 @@ def q(text):
 
 
 QUERIES = {
-    "W11": f"SELECT r.id, AI.IF(({q(NEGATIVE + ' Review: ')}, r.text), {E}) AS negative "
+    "W12": f"SELECT r.id, AI.IF(({q(NEGATIVE + ' Review: ')}, r.text), {E}) AS negative "
           f"{SQL_SHYAMALAN} AND r.text IS NOT NULL",
-    "W12": f"SELECT id, AI.GENERATE(CONCAT({q(GENRE + ' Plot: ')}, plot), {E}).result AS genre "
+    "W13": f"SELECT id, AI.GENERATE(CONCAT({q(GENRE + ' Plot: ')}, plot), {E}).result AS genre "
           "FROM (SELECT * FROM movie WHERE plot IS NOT NULL ORDER BY id LIMIT 500)",
-    "W13": f"SELECT m.title, count(*) AS negative_reviews {SQL_SHYAMALAN} AND r.text IS NOT NULL "
+    "W14": f"SELECT m.title, count(*) AS negative_reviews {SQL_SHYAMALAN} AND r.text IS NOT NULL "
           f"AND AI.IF(({q(NEGATIVE + ' Review: ')}, r.text), {E}) GROUP BY m.title ORDER BY m.title",
-    "W19": f"SELECT DISTINCT po.id {SQL_FOF_POSTS} AND AI.IF(({q(ATHLETE + ' Post: ')}, "
+    "W20": f"SELECT DISTINCT po.id {SQL_FOF_POSTS} AND AI.IF(({q(ATHLETE + ' Post: ')}, "
           f"po.content), {E}) LIMIT 5",
-    "W23": "SELECT id, info.genre, info.year FROM (SELECT id, AI.GENERATE(CONCAT("
+    "W24": "SELECT id, info.genre, info.year FROM (SELECT id, AI.GENERATE(CONCAT("
           f"{q('Give the main genre (one word) and the release year of the movie. Title: ')}, "
           f"title, ' Plot: ', plot), {E}, output_schema => 'genre STRING, year INT64') AS info "
           "FROM (SELECT * FROM movie WHERE plot IS NOT NULL ORDER BY id LIMIT 500))",
-    "W14": f"SELECT m.title, AI.AGG(r.text, {q(SUMMARY)}, {E}) AS summary {SQL_SHYAMALAN} AND "
+    "W15": f"SELECT m.title, AI.AGG(r.text, {q(SUMMARY)}, {E}) AS summary {SQL_SHYAMALAN} AND "
           "r.text IS NOT NULL GROUP BY m.title",
-    "W15": f"SELECT id, AI.SCORE(({q(HOW_NEGATIVE + ' Review: ')}, text), {E}) AS score FROM "
+    "W16": f"SELECT id, AI.SCORE(({q(HOW_NEGATIVE + ' Review: ')}, text), {E}) AS score FROM "
           "review WHERE text IS NOT NULL ORDER BY score DESC LIMIT 5",
-    "W16": f"SELECT m.title, AVG(AI.SCORE(({q(LIKED + ' Review: ')}, r.text), {E})) AS score "
+    "W17": f"SELECT m.title, AVG(AI.SCORE(({q(LIKED + ' Review: ')}, r.text), {E})) AS score "
           f"{SQL_SHYAMALAN} AND r.text IS NOT NULL GROUP BY m.title ORDER BY score DESC",
-    "W20": f"SELECT a.code, c.name FROM airport a JOIN country c ON AI.IF(("
+    "W21": f"SELECT a.code, c.name FROM airport a JOIN country c ON AI.IF(("
            f"{q(IN_COUNTRY + ' IATA code: ')}, a.code, ' Country: ', c.name), {E}) WHERE a.code IN "
            f"({', '.join(q(x) for x in TWELVE)})",
-    "W24": f"SELECT r.id FROM review r JOIN movie m ON m.id = r.movie_id WHERE r.critic = "
+    "W25": f"SELECT r.id FROM review r JOIN movie m ON m.id = r.movie_id WHERE r.critic = "
            f"'James Berardinelli' AND r.text IS NOT NULL AND AI.IF(("
            f"{q(NEG_OF_MOVIE + ' Movie: ')}, m.title, ' Review: ', r.text), {E})",
 }
@@ -157,15 +157,15 @@ def upload_sembench():
         print(table, client.get_table(f"{DATASET}.{table}").num_rows, "rows")
 
 
-# W15 scores all 83,706 reviews (BigQuery does not stop early); it is run once, separately, at the
+# W16 scores all 83,706 reviews (BigQuery does not stop early); it is run once, separately, at the
 # end of the BigQuery runs.
-DEFAULT_QUERIES = ["W11", "W12", "W13", "W19", "W23", "W14", "W16", "W20", "W24"]
+DEFAULT_QUERIES = ["W12", "W13", "W14", "W20", "W24", "W15", "W17", "W21", "W25"]
 # Queries that BigQuery evaluates on a whole table run once, like the other large queries:
-# its plan evaluates AI.IF before the join in W13, on all 83,706 reviews instead of the
-# 605 of one director's films (seen 2026-11-12), and W15 scores every review. At ~800 model calls a
-# minute (with many 429s) both reach the two-hour cap. (W19 was in this set until its first run
+# its plan evaluates AI.IF before the join in W14, on all 83,706 reviews instead of the
+# 605 of one director's films (seen 2026-11-12), and W16 scores every review. At ~800 model calls a
+# minute (with many 429s) both reach the two-hour cap. (W20 was in this set until its first run
 # finished in 34 minutes: AI.IF runs after the joins there, on 15,445 rows with duplicates.)
-ONCE = {"W13", "W15"}
+ONCE = {"W14", "W16"}
 # SemBench Movie's pair queries, as on the other systems.
 ONCE |= {"SM5", "SM6", "SM7"}
 

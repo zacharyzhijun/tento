@@ -8,7 +8,7 @@ and the right one for the dashed lines with open markers.
   Figure "hops", W1 with 1..k flights, M1 and M2 in the default configuration:
     (a) elapsed time (left) and the routes that the query returns (right, logarithmic)
     (b) LLM calls (left) and cost (right)
-  Figure "subgraph", W6 on subgraphs of growing size, M2:
+  Figure "subgraph", W7 on subgraphs of growing size, M2:
     (a) tokens per subgraph, input plus output (left), and cost per subgraph (right)
     (b) elapsed time (left) and quality (right)
   Its horizontal axis names each range by the average numbers of nodes and edges of its subgraphs.
@@ -244,7 +244,7 @@ def main():
               r"\label{fig:scal-hops}", r"\end{figure}", "",
               r"\begin{figure}[t]", r"\centering"]
     lines += sub
-    lines += [r"\caption{W6 with different subgraph sizes. (a)~Tokens and cost per subgraph. "
+    lines += [r"\caption{W7 with different subgraph sizes. (a)~Tokens and cost per subgraph. "
               r"(b)~Elapsed time and answer quality per query.}",
               r"\label{fig:scal-subgraph}", r"\end{figure}"]
     with open(OUT, "w") as f:

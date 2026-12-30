@@ -192,13 +192,13 @@ What the rewrite passes to `VECTOR_KNN_JOIN`:
   AND / OR / NOT, IS NULL, IN and scalar functions; a conjunct it cannot write stays after the
   search only, and a filter that does not bind is dropped). If the search ran on the whole
   target table and the conditions removed candidates afterwards, few candidates would be left: for
-  W22 at k = 10, 45 of the 35 × 10. With the same table on both sides and different conditions on the two
+  W23 at k = 10, 45 of the 35 × 10. With the same table on both sides and different conditions on the two
   sides, only the target's filter is passed. Recall ceilings on `fashion500`, a sample of 497 products of the Fashion Product
   Images dataset (the share of the answer pairs among the candidates, no model calls; self-joins
-  without the node itself), conditions after the search → before it: W22 "the same kind and colour" 0.00 / 0.09 /
+  without the node itself), conditions after the search → before it: W23 "the same kind and colour" 0.00 / 0.09 /
   0.16 → 0.17 / 0.27 / 0.67 at k = 1 / 3 / 10 (35 × k candidates instead of 5 / 21 / 45); "the same
   colour and brand" (Q10's pairs, price < 800) 0.20 / 0.43 / 0.55 → 0.29 / 0.45 / 0.57; "the same
-  brand" (Q11's) 0.10 / 0.24 / 0.38 → 0.12 / 0.28 / 0.45; W21, whose target has no condition,
+  brand" (Q11's) 0.10 / 0.24 / 0.38 → 0.12 / 0.28 / 0.45; W22, whose target has no condition,
   1.00 at every k either way.
 * **A self-join** (the same table on both sides): a node is its own nearest neighbour. When the
   WHERE rules the pair (a, a) out (`a <> b`, `id(a) <> id(b)`, or `a.key <> b.key` on the primary
@@ -677,27 +677,27 @@ tuples: they are the same, except with `mock:drop` and a window of 5, where a wi
 single tuple to ask and that mock model gives no answer to a request of one tuple. Test:
 `LlmSemanticBuffer` in `test/test_files/function/llm.test`.
 
-The workload of `scripts/paper/workload.py` with the mock model (W1 to W25 except W18, SM1 to SM10, SE1 to
+The workload of `scripts/paper/workload.py` with the mock model (W1 to W26 except W19, SM1 to SM10, SE1 to
 SE14, each on a fresh copy of its database, `semantic_buffer=false` and `true`): 24 of the 48 queries have a buffer in
-their plan, and four more (W19, SM2, SM5, SM6) have a window below a filter that stops early.
+their plan, and four more (W20, SM2, SM5, SM6) have a window below a filter that stops early.
 Every query returns the same tuples in both runs, except those that differ from run to run with
-either setting: W15, SM5 and SM6, whose LIMIT keeps different tuples, and W25, which builds a
+either setting: W16, SM5 and SM6, whose LIMIT keeps different tuples, and W26, which builds a
 graph. In six runs of the four queries with a window, the requests were the same in every run
 with the window (153, 5, 10 and 10) and varied with the `ACCUMULATE`, which several threads read
-back at once (W19 153 or 154, SM5 9 or 10, SM6 10 to 20).
-The requests are 5,627 and 5,487 in all: fewer for the two joins on pairs of images (W22 and
+back at once (W20 153 or 154, SM5 9 or 10, SM6 10 to 20).
+The requests are 5,627 and 5,487 in all: fewer for the two joins on pairs of images (W23 and
 SE9, 252 to 183, by the blocks above), one or two more for W3 and SE7 in some runs (749 to 750,
-496 to 498: their threads end at different times), the same for the rest. W9 asks 19 or 24
+496 to 498: their threads end at different times), the same for the rest. W10 asks 19 or 24
 requests from run to run with either setting (in six later runs, 24 five times with the
 accumulate and 19 five times with the buffer), so its difference in that total, 24 to 19, is
 not a gain to count on.
-The engine's own time goes up where every tuple is its own input (W21 0.8 s to 1.4 s, SM7 0.09 s
+The engine's own time goes up where every tuple is its own input (W22 0.8 s to 1.4 s, SM7 0.09 s
 to 0.28 s, W3 0.06 s to 0.16 s); a model answers these queries in minutes.
 
 **Extensions.** An extension is compiled with the engine's headers and must keep working with a
 later engine. The two settings therefore lie in the padding of `ClientConfig` (its size and the
 offsets of its other members are unchanged; when the struct grew, the vector extension built
-earlier crashed in W21-like queries), the new values of `LogicalOperatorType` and
+earlier crashed in W22-like queries), the new values of `LogicalOperatorType` and
 `PhysicalOperatorType` are the last ones, and `PhysicalOperator` has no new virtual function and
 no new member (`rebindResultSet` and the rule that a semantic window initializes its own child
 are decided by the operator type in the base class).
@@ -1054,15 +1054,15 @@ The model writes one extraction instruction for each side. When both sides read 
 properties of the same tables (a self-join such as Q9), both sides use the first one.
 Two wordings can label the same picture differently, so that the two sides
 disagree on equal inputs, the result is not symmetric, and every image is asked twice: in one
-run of W22 with two different instructions, 70 rows were asked and F1 was 0.56, while
+run of W23 with two different instructions, 70 rows were asked and F1 was 0.56, while
 other runs asked 35 rows. With one instruction, the two calls ask the same question up to
 variable names and share one runtime: each image is asked once and gets one value. In five runs
-of W22 the engine asked 35 rows (10 to 12 requests, $0.015 to $0.016), and every result was
+of W23 the engine asked 35 rows (10 to 12 requests, $0.015 to $0.016), and every result was
 symmetric. F1 was 0.72, 0.84, 0.57, 0.84 and 0.74: the planner question is asked again in every
 run, and the instruction it gets back sets how fine the labels are (a single noun puts shirts and
 t-shirts together).
 
-The equality becomes a hash join also below cheap conditions on both sides. In W22,
+The equality becomes a hash join also below cheap conditions on both sides. In W23,
 `a.id <> b.id` is a FILTER between the decomposed equality and the cross product. The
 optimizer (`findExpressionJoinCrossProduct` in `filter_push_down_optimizer.cpp`) looks for the
 cross product through ACCUMULATE, PROJECTION and FLATTEN, and also through a FILTER that is not
